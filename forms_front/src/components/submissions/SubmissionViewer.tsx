@@ -12,7 +12,9 @@ import {
   FileText,
   Tag,
   File,
-  ExternalLink
+  ExternalLink,
+  Sparkles,
+  RefreshCw
 } from 'lucide-react'
 import { DetailDate, TableDate } from '@/components/ui/DateDisplay'
 import { useAuthStore } from '@/lib/store/useAuthStore'
@@ -24,6 +26,13 @@ import {
   downloadFileAsBlob,
 } from '@/lib/attachment-download-client'
 import { normalizeAttachmentUrl } from '@/lib/attachment-url'
+import {
+  runFileOcr,
+  runAttachmentUrlOcr,
+  createOcrBatch,
+  getOcrBatchStatus,
+  type OcrBatchStatusResponse,
+} from '@/lib/mistral-ocr-client'
 
 interface SubmissionViewerProps {
   submissionId?: string
@@ -50,6 +59,12 @@ export default function SubmissionViewer({
   const [exportFormat, setExportFormat] = useState<'json' | 'csv'>('json')
   const [expandedImage, setExpandedImage] = useState<string | null>(null)
   const [isExportingImagesPdf, setIsExportingImagesPdf] = useState(false)
+  const [singleOcrBusyFileId, setSingleOcrBusyFileId] = useState<string | null>(null)
+  const [ocrMessage, setOcrMessage] = useState<string | null>(null)
+  const [ocrLastResult, setOcrLastResult] = useState<unknown | null>(null)
+  const [ocrBatchStatus, setOcrBatchStatus] = useState<OcrBatchStatusResponse | null>(null)
+  const [ocrStatusLoading, setOcrStatusLoading] = useState(false)
+  const [ocrPollingBatchId, setOcrPollingBatchId] = useState<string | null>(null)
 
   // Use prop submission or fetch from store
   const submission = propSubmission || currentSubmission
@@ -65,6 +80,14 @@ export default function SubmissionViewer({
       clearError()
     }
   }, [clearError])
+
+  useEffect(() => {
+    if (!ocrPollingBatchId) return
+    const timer = setInterval(() => {
+      void refreshOcrBatchStatus(ocrPollingBatchId)
+    }, 3000)
+    return () => clearInterval(timer)
+  }, [ocrPollingBatchId])
 
   const getFileExtension = (url: string): string => {
     try {
@@ -114,8 +137,145 @@ export default function SubmissionViewer({
     return 'other'
   }
 
+  const extractFileIdFromAttachmentUrl = (url: string): string | null => {
+    const normalized = normalizeAttachmentUrl(url)
+    const match = normalized.match(/\/api\/files\/download\/([0-9a-fA-F-]{36})(?:$|[/?#])/)
+    return match?.[1] ?? null
+  }
+
+  const collectFileIds = (urls: string[]): string[] => {
+    const ids = urls.map(extractFileIdFromAttachmentUrl).filter((x): x is string => Boolean(x))
+    return Array.from(new Set(ids))
+  }
+
+  const refreshOcrBatchStatus = async (batchId?: string) => {
+    const targetBatchId = (batchId || ocrBatchStatus?.batchJobId || '').trim()
+    if (!targetBatchId) return
+    setOcrStatusLoading(true)
+    try {
+      const status = await getOcrBatchStatus(token, targetBatchId)
+      setOcrBatchStatus(status)
+      setOcrMessage(`حالة Batch OCR: ${status.status}`)
+      const normalized = status.status.toUpperCase()
+      if (normalized === 'SUCCESS' || normalized === 'FAILED' || normalized === 'CANCELLED' || normalized === 'TIMEOUT_EXCEEDED') {
+        setOcrPollingBatchId(null)
+      }
+    } catch (e) {
+      setOcrMessage(e instanceof Error ? e.message : 'فشل جلب حالة Batch OCR')
+      setOcrPollingBatchId(null)
+    } finally {
+      setOcrStatusLoading(false)
+    }
+  }
+
+  const runSingleAttachmentOcr = async (fileId: string) => {
+    if (!token) {
+      setOcrMessage('يجب تسجيل الدخول أولاً.')
+      return
+    }
+    setSingleOcrBusyFileId(fileId)
+    setOcrMessage(null)
+    try {
+      const result = await runFileOcr(token, fileId, {
+        submissionId: submission?.id,
+      })
+      setOcrLastResult(result)
+      setOcrMessage('تم تنفيذ OCR للملف بنجاح.')
+    } catch (e) {
+      setOcrMessage(e instanceof Error ? e.message : 'فشل تنفيذ OCR')
+    } finally {
+      setSingleOcrBusyFileId(null)
+    }
+  }
+
+  const runSingleAttachmentUrlOcr = async (attachmentUrl: string) => {
+    if (!token) {
+      setOcrMessage('يجب تسجيل الدخول أولاً.')
+      return
+    }
+    setSingleOcrBusyFileId(attachmentUrl)
+    setOcrMessage(null)
+    try {
+      const result = await runAttachmentUrlOcr(token, attachmentUrl, {
+        submissionId: submission?.id,
+      })
+      setOcrLastResult(result)
+      setOcrMessage('تم تنفيذ OCR للرابط بنجاح.')
+    } catch (e) {
+      setOcrMessage(e instanceof Error ? e.message : 'فشل تنفيذ OCR')
+    } finally {
+      setSingleOcrBusyFileId(null)
+    }
+  }
+
+  const runBatchAttachmentOcr = async (urls: string[]) => {
+    if (!token) {
+      setOcrMessage('يجب تسجيل الدخول أولاً.')
+      return
+    }
+    const fileIds = collectFileIds(urls)
+    const attachmentUrls = urls
+      .map((x) => normalizeAttachmentUrl(x))
+      .filter((x) => Boolean(x))
+    if (fileIds.length === 0 && attachmentUrls.length === 0) {
+      setOcrMessage('لا يمكن تنفيذ OCR: لا توجد مرفقات صالحة.')
+      return
+    }
+
+    setOcrStatusLoading(true)
+    setOcrMessage(null)
+    try {
+      const created = await createOcrBatch(token, {
+        fileIds,
+        attachmentUrls,
+        metadata: { source: 'submission-viewer' },
+      })
+      setOcrMessage(`تم إنشاء Batch OCR بنجاح. Job ID: ${created.batchJobId}`)
+      await refreshOcrBatchStatus(created.batchJobId)
+      setOcrPollingBatchId(created.batchJobId)
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'فشل إنشاء Batch OCR'
+      const isBatchPlanLimit = /402|free trial|batch jobs this big|subscribe/i.test(msg)
+
+      if (!isBatchPlanLimit) {
+        setOcrMessage(msg)
+        return
+      }
+
+      // Fallback for free-trial / batch-disabled accounts.
+      try {
+        let successCount = 0
+        for (const fileId of fileIds) {
+          await runFileOcr(token, fileId, {
+            submissionId: submission?.id,
+          })
+          successCount += 1
+        }
+        for (const url of attachmentUrls) {
+          await runAttachmentUrlOcr(token, url, {
+            submissionId: submission?.id,
+          })
+          successCount += 1
+        }
+
+        setOcrPollingBatchId(null)
+        setOcrBatchStatus({
+          batchJobId: 'sync-fallback',
+          status: 'SYNC_FALLBACK_COMPLETED',
+          raw: { mode: 'sync-fallback', processed: successCount },
+        })
+        setOcrMessage(`تم تنفيذ OCR مباشرة لعدد ${successCount} مرفق (بدون Batch).`)
+      } catch (fallbackError) {
+        setOcrMessage(fallbackError instanceof Error ? fallbackError.message : 'فشل OCR المباشر')
+      }
+    } finally {
+      setOcrStatusLoading(false)
+    }
+  }
+
   const renderFilePreview = (url: string, fieldLabel: string): React.ReactNode => {
     const resolvedUrl = normalizeAttachmentUrl(url)
+    const fileId = extractFileIdFromAttachmentUrl(resolvedUrl)
 
     if (isApiAttachmentDownloadUrl(resolvedUrl)) {
       return (
@@ -148,6 +308,32 @@ export default function SubmissionViewer({
               <Download className="h-3 w-3 mr-1" />
               Download
             </button>
+            {fileId && (
+              <button
+                type="button"
+                onClick={() => {
+                  void runSingleAttachmentOcr(fileId)
+                }}
+                disabled={singleOcrBusyFileId === fileId}
+                className="inline-flex items-center px-3 py-1.5 text-sm text-indigo-600 border border-indigo-300 rounded-md hover:bg-indigo-50 disabled:opacity-50"
+              >
+                <Sparkles className="h-3 w-3 mr-1" />
+                {singleOcrBusyFileId === fileId ? 'OCR...' : 'OCR'}
+              </button>
+            )}
+            {!fileId && (
+              <button
+                type="button"
+                onClick={() => {
+                  void runSingleAttachmentUrlOcr(resolvedUrl)
+                }}
+                disabled={singleOcrBusyFileId === resolvedUrl}
+                className="inline-flex items-center px-3 py-1.5 text-sm text-indigo-600 border border-indigo-300 rounded-md hover:bg-indigo-50 disabled:opacity-50"
+              >
+                <Sparkles className="h-3 w-3 mr-1" />
+                {singleOcrBusyFileId === resolvedUrl ? 'OCR...' : 'OCR بالرابط'}
+              </button>
+            )}
           </div>
         </div>
       )
@@ -424,8 +610,22 @@ export default function SubmissionViewer({
       )
       
       if (areAllFiles && value.length > 0) {
+        const urls = value.filter((x): x is string => typeof x === 'string')
         return (
           <div className="space-y-4">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void runBatchAttachmentOcr(urls)
+                }}
+                disabled={ocrStatusLoading}
+                className="inline-flex items-center px-3 py-1.5 text-xs text-indigo-700 border border-indigo-300 rounded-md hover:bg-indigo-50 disabled:opacity-50"
+              >
+                <Sparkles className="h-3 w-3 mr-1" />
+                OCR لكل المرفقات في هذا الحقل
+              </button>
+            </div>
             {value.map((fileUrl, index) => (
               <div key={index}>
                 <p className="text-xs text-gray-500 mb-1">File {index + 1}</p>
@@ -796,6 +996,37 @@ export default function SubmissionViewer({
         </div>
 
         {/* Submission Metadata */}
+        {(ocrMessage || ocrBatchStatus || ocrLastResult) && (
+          <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-4 mb-6">
+            <div className="flex items-center justify-between gap-3 mb-2">
+              <p className="text-sm font-semibold text-indigo-800">{ocrMessage || 'OCR'}</p>
+              {ocrBatchStatus?.batchJobId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void refreshOcrBatchStatus()
+                  }}
+                  disabled={ocrStatusLoading}
+                  className="inline-flex items-center px-2 py-1 text-xs text-indigo-700 border border-indigo-300 rounded-md hover:bg-indigo-100 disabled:opacity-50"
+                >
+                  <RefreshCw className="h-3 w-3 mr-1" />
+                  تحديث الحالة
+                </button>
+              )}
+            </div>
+            {ocrBatchStatus && (
+              <p className="text-xs text-indigo-700 mb-2">
+                Batch: {ocrBatchStatus.batchJobId} | Status: {ocrBatchStatus.status}
+              </p>
+            )}
+            {ocrLastResult && (
+              <pre className="bg-slate-950 text-slate-100 text-xs rounded-md p-3 overflow-auto max-h-64">
+                {JSON.stringify(ocrLastResult, null, 2)}
+              </pre>
+            )}
+          </div>
+        )}
+
         <div className="bg-gray-50 rounded-lg p-4 mb-6">
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="flex items-center">

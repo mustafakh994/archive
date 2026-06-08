@@ -232,6 +232,22 @@ export interface FormSubmission {
   }
 }
 
+export interface OcrSubmissionResult {
+  id: string
+  submissionId: string
+  formTitle?: string | null
+  submitterEmail?: string | null
+  attachmentUrl?: string | null
+  ocrModel?: string | null
+  status?: string | null
+  extractedTextPreview?: string | null
+  createdAt: string
+}
+
+export interface OcrSubmissionResultDetails extends OcrSubmissionResult {
+  rawResultJson: string
+}
+
 export interface LoginCredentials {
   email: string
   password: string
@@ -1266,6 +1282,40 @@ class ApiClient {
 
   async getSubmission(id: string): Promise<ApiResponse<FormSubmission>> {
     return this.request(`/submissions/${id}`, {}, true, 300000) // Cache for 5 minutes
+  }
+
+  async getOcrSubmissionResults(params?: {
+    page?: number
+    pageSize?: number
+    search?: string
+    status?: string
+    model?: string
+    submissionId?: string
+    fromDate?: string
+    toDate?: string
+    sortBy?: string
+    sortDescending?: boolean
+  }): Promise<ApiResponse<PaginatedResponse<OcrSubmissionResult>>> {
+    const searchParams = new URLSearchParams()
+    if (params?.page !== undefined) searchParams.append('page', String(params.page))
+    if (params?.pageSize !== undefined) searchParams.append('pageSize', String(params.pageSize))
+    if (params?.search) searchParams.append('search', params.search)
+    if (params?.status) searchParams.append('status', params.status)
+    if (params?.model) searchParams.append('model', params.model)
+    if (params?.submissionId) searchParams.append('submissionId', params.submissionId)
+    if (params?.fromDate) searchParams.append('fromDate', params.fromDate)
+    if (params?.toDate) searchParams.append('toDate', params.toDate)
+    if (params?.sortBy) searchParams.append('sortBy', params.sortBy)
+    if (params?.sortDescending !== undefined) {
+      searchParams.append('sortDescending', params.sortDescending ? 'true' : 'false')
+    }
+
+    const query = searchParams.toString()
+    return this.request(`/OcrSubmissionResults${query ? `?${query}` : ''}`, {}, false, 0)
+  }
+
+  async getOcrSubmissionResultById(id: string): Promise<ApiResponse<OcrSubmissionResultDetails>> {
+    return this.request(`/OcrSubmissionResults/${id}`, {}, false, 0)
   }
 
   /**

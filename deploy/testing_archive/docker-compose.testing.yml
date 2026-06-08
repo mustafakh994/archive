@@ -46,6 +46,11 @@ services:
       JwtSettings__RefreshTokenExpirationInDays: ${JWT_REFRESH_DAYS}
       AttachmentEncryption__KeyBase64: ${ATTACHMENT_ENCRYPTION_KEY_BASE64}
       AttachmentPdfJobs__InternalApiKey: ${ATTACHMENT_PDF_JOBS_INTERNAL_API_KEY}
+      MistralOcr__ApiKey: ${MISTRAL_API_KEY}
+      MistralOcr__BaseUrl: ${MISTRAL_API_BASE_URL}
+      MistralOcr__Model: ${MISTRAL_OCR_MODEL}
+      MistralOcr__PublicFileBaseUrl: ${MISTRAL_PUBLIC_FILE_BASE_URL}
+      MistralOcr__TimeoutSeconds: ${MISTRAL_OCR_TIMEOUT_SECONDS}
     volumes:
       - testing_archive_uploads:/app/data/uploads_private
     ports:

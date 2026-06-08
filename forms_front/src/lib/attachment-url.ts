@@ -27,6 +27,34 @@ function extractLegacyFilename(input: string): string | null {
   }
 }
 
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|tiff?|avif|heic|heif)$/i
+const PDF_EXT = /\.pdf$/i
+
+/** Display filename from download URL (supports `?file=` query param). */
+export function getAttachmentDisplayNameFromUrl(url: string): string {
+  try {
+    const base = url.startsWith('http') ? url : `http://local${url.startsWith('/') ? '' : '/'}${url}`
+    const parsed = new URL(base)
+    const fileParam = parsed.searchParams.get('file')
+    if (fileParam) return decodeURIComponent(fileParam)
+    return parsed.pathname.split('/').pop() || 'attachment'
+  } catch {
+    return url.split('/').pop() || 'attachment'
+  }
+}
+
+export function getAttachmentKindFromUrl(url: string): 'image' | 'pdf' | 'other' {
+  const name = getAttachmentDisplayNameFromUrl(url).toLowerCase()
+  if (IMAGE_EXT.test(name)) return 'image'
+  if (PDF_EXT.test(name)) return 'pdf'
+
+  const lower = url.toLowerCase()
+  if (lower.includes('.pdf')) return 'pdf'
+  if (/\.(png|jpe?g|gif|webp|bmp|tiff?|avif|heic|heif)/i.test(lower)) return 'image'
+
+  return 'other'
+}
+
 export function normalizeAttachmentUrl(url: string): string {
   if (!url || typeof url !== 'string') return url
 

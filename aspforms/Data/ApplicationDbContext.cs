@@ -28,6 +28,7 @@ public class ApplicationDbContext : DbContext
     public DbSet<Assignment> Assignments { get; set; }
     public DbSet<FileAttachment> FileAttachments { get; set; }
     public DbSet<FormSubmissionAttachment> FormSubmissionAttachments { get; set; }
+    public DbSet<OcrSubmissionResult> OcrSubmissionResults { get; set; }
     public DbSet<RefreshToken> RefreshTokens { get; set; }
     public DbSet<AttachmentPdfJob> AttachmentPdfJobs { get; set; }
 
@@ -167,6 +168,25 @@ public class ApplicationDbContext : DbContext
                 .WithMany(u => u.FormSubmissions)
                 .HasForeignKey(e => e.SubmittedByUserId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<OcrSubmissionResult>(entity =>
+        {
+            entity.Property(e => e.CreatedAt).HasDefaultValueSql("now()");
+            entity.Property(e => e.RawResultJson).HasColumnType("jsonb");
+            entity.Property(e => e.AttachmentUrl).HasMaxLength(1000);
+            entity.Property(e => e.OcrModel).HasMaxLength(100);
+            entity.Property(e => e.Status).HasMaxLength(100);
+            entity.Property(e => e.ExtractedTextPreview).HasMaxLength(5000);
+
+            entity.HasIndex(e => e.SubmissionId);
+            entity.HasIndex(e => e.CreatedAt);
+            entity.HasIndex(e => new { e.Status, e.CreatedAt });
+
+            entity.HasOne(e => e.Submission)
+                .WithMany(s => s.OcrResults)
+                .HasForeignKey(e => e.SubmissionId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         // UsageMetric configuration

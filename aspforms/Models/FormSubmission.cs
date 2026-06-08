@@ -37,4 +37,6 @@ public class FormSubmission
 
     [ForeignKey("SubmittedByUserId")]
     public virtual User? SubmittedByUser { get; set; }
+
+    public virtual ICollection<OcrSubmissionResult> OcrResults { get; set; } = new List<OcrSubmissionResult>();
 }

@@ -1,13 +1,17 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useGuestForm } from '@/lib/hooks/useGuestForm'
-import { AlertCircle, CheckCircle, Loader2, Send } from 'lucide-react'
+import { AlertCircle, CheckCircle, Loader2, Send, ExternalLink } from 'lucide-react'
 import { loadGoogleFont } from '@/lib/utils/arabicGoogleFonts'
 import SignaturePad from '@/components/forms/SignaturePad'
 import ScannerCaptureDialog from '@/components/forms/ScannerCaptureDialog'
 import { useAuthStore } from '@/lib/store/useAuthStore'
 import { uploadFormDataWithProgress } from '@/lib/uploadWithProgress'
+import { runAttachmentUrlOcr } from '@/lib/mistral-ocr-client'
+import InteractiveOcrPicker, { type InteractivePickerField } from '@/components/forms/InteractiveOcrPicker'
+import { getAttachmentDisplayNameFromUrl, getAttachmentKindFromUrl } from '@/lib/attachment-url'
+import { normalizeArabicForMatch } from '@/lib/ocr/arabic-text'
 
 interface GuestFormViewerProps {
   formCode?: string
@@ -45,9 +49,23 @@ export default function GuestFormViewer({
   const [tempSubmissionId] = useState(() => `temp_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`)
   const [documentAttachments, setDocumentAttachments] = useState<string[]>([])
   const [attachmentsError, setAttachmentsError] = useState<string>('')
+  const [ocrExtracting, setOcrExtracting] = useState(false)
+  const [ocrExtractError, setOcrExtractError] = useState('')
+  const [ocrCandidates, setOcrCandidates] = useState<Array<{
+    id: string
+    key: string
+    value: string
+    suggestedFieldId?: string
+    confidence: number
+  }>>([])
+  const [ocrMappings, setOcrMappings] = useState<Record<string, string>>({})
+  const [selectedOcrPreviewAttachment, setSelectedOcrPreviewAttachment] = useState<string>('')
+  const [ocrAttemptedBeforeSubmit, setOcrAttemptedBeforeSubmit] = useState(false)
+  const [ocrPersistenceMessage, setOcrPersistenceMessage] = useState('')
+  const [showInteractivePicker, setShowInteractivePicker] = useState(false)
 
   // Fixed document archiving fields
-  const { user } = useAuthStore()
+  const { user, token } = useAuthStore()
   const [documentNumber, setDocumentNumber] = useState('')
   const [entryDate, setEntryDate] = useState(() => new Date().toISOString().split('T')[0])
 
@@ -83,6 +101,310 @@ export default function GuestFormViewer({
       }
     }
   }, [form])
+
+  useEffect(() => {
+    if (!documentAttachments.length) {
+      setSelectedOcrPreviewAttachment('')
+      return
+    }
+    if (!selectedOcrPreviewAttachment || !documentAttachments.includes(selectedOcrPreviewAttachment)) {
+      setSelectedOcrPreviewAttachment(documentAttachments[0])
+    }
+  }, [documentAttachments, selectedOcrPreviewAttachment])
+
+  const getAttachmentDisplayName = useCallback(
+    (url: string): string => getAttachmentDisplayNameFromUrl(url),
+    []
+  )
+
+  const getAttachmentKind = useCallback(
+    (url: string): 'image' | 'pdf' | 'other' => getAttachmentKindFromUrl(url),
+    []
+  )
+
+  const normalizeLooseText = (input: string): string => normalizeArabicForMatch(input)
+
+  const getMappableFields = (): Array<{
+    id: string
+    label: string
+    type: string
+    options?: Array<any>
+    aliases: string[]
+  }> => {
+    const fields = form?.formSchema?.fields || []
+    return fields
+      .filter((field: any) => !field?.type?.startsWith?.('display_'))
+      .map((field: any) => ({
+        id: field.id,
+        label: field?.properties?.label || field.id,
+        type: field.type,
+        options: field?.properties?.options,
+        aliases: Array.from(
+          new Set(
+            [
+              field?.properties?.label || '',
+              field?.id || '',
+              ...(field?.properties?.aliases || []),
+            ]
+              .filter(Boolean)
+              .map((x: string) => normalizeLooseText(x))
+              .filter(Boolean)
+          )
+        ),
+      }))
+  }
+
+  const interactivePickerFields = useMemo((): InteractivePickerField[] => {
+    const schemaFields = form?.formSchema?.fields || []
+    return schemaFields
+      .filter((field: { type?: string }) => !field?.type?.startsWith?.('display_'))
+      .map((field: { id: string; type: string; properties?: { label?: string; options?: InteractivePickerField['options'] } }) => ({
+        id: field.id,
+        label: field?.properties?.label || field.id,
+        type: field.type,
+        options: field?.properties?.options,
+      }))
+  }, [form?.formSchema?.fields])
+
+  const handleOcrFillField = useCallback((fieldId: string, value: string) => {
+    setFormData((prev) => ({ ...prev, [fieldId]: value }))
+    clearErrors()
+  }, [clearErrors])
+
+  const collectTextFromOcrPayload = (node: unknown): string[] => {
+    if (!node) return []
+    if (typeof node === 'string') return [node]
+    if (Array.isArray(node)) return node.flatMap((item) => collectTextFromOcrPayload(item))
+    if (typeof node !== 'object') return []
+
+    const record = node as Record<string, unknown>
+    const chunks: string[] = []
+    for (const [k, v] of Object.entries(record)) {
+      if (typeof v === 'string' && ['text', 'markdown', 'content'].includes(k.toLowerCase())) {
+        chunks.push(v)
+      } else {
+        chunks.push(...collectTextFromOcrPayload(v))
+      }
+    }
+    return chunks
+  }
+
+  const pickSuggestedField = (
+    rawKey: string,
+    fields: Array<{ id: string; label: string; aliases: string[] }>
+  ): { fieldId?: string; confidence: number } => {
+    const key = normalizeLooseText(rawKey)
+    if (!key) return { confidence: 0 }
+
+    let best: { fieldId?: string; confidence: number } = { confidence: 0 }
+
+    for (const field of fields) {
+      for (const alias of field.aliases) {
+        if (!alias) continue
+        if (key === alias) {
+          return { fieldId: field.id, confidence: 0.99 }
+        }
+
+        const includes = key.includes(alias) || alias.includes(key)
+        if (includes) {
+          best = best.confidence >= 0.85 ? best : { fieldId: field.id, confidence: 0.85 }
+          continue
+        }
+
+        const keyTokens = key.split(' ')
+        const aliasTokens = alias.split(' ')
+        const overlap = keyTokens.filter((t) => aliasTokens.includes(t)).length
+        if (overlap > 0) {
+          const score = overlap / Math.max(aliasTokens.length, 1)
+          if (score > best.confidence) {
+            best = { fieldId: field.id, confidence: Math.min(0.8, score) }
+          }
+        }
+      }
+    }
+
+    return best
+  }
+
+  const parseCandidatesFromOcrText = (
+    text: string,
+    fields: Array<{ id: string; label: string; aliases: string[] }>
+  ): Array<{ id: string; key: string; value: string; suggestedFieldId?: string; confidence: number }> => {
+    const lines = text
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+
+    const candidates: Array<{ id: string; key: string; value: string; suggestedFieldId?: string; confidence: number }> = []
+    const seen = new Set<string>()
+    let idx = 0
+    for (const line of lines) {
+      const colonIdx = line.search(/[:：]/)
+      if (colonIdx < 1 || colonIdx > 70) continue
+      const key = line.slice(0, colonIdx).trim()
+      const value = line.slice(colonIdx + 1).trim()
+      if (!key || !value) continue
+      if (key.length > 80 || value.length > 500) continue
+      const dedupKey = `${normalizeLooseText(key)}::${normalizeLooseText(value)}`
+      if (seen.has(dedupKey)) continue
+      seen.add(dedupKey)
+
+      const suggestion = pickSuggestedField(key, fields)
+      candidates.push({
+        id: `ocr_${idx++}`,
+        key,
+        value,
+        suggestedFieldId: suggestion.fieldId,
+        confidence: suggestion.confidence,
+      })
+    }
+
+    // Fallback for free-text OCR outputs (no "key: value" lines).
+    // We still expose extracted lines so the user can map them manually.
+    if (candidates.length === 0) {
+      for (const line of lines) {
+        if (line.length < 2 || line.length > 260) continue
+        const normalizedLine = normalizeLooseText(line)
+        if (!normalizedLine) continue
+        if (seen.has(`line::${normalizedLine}`)) continue
+        seen.add(`line::${normalizedLine}`)
+
+        const suggestion = pickSuggestedField(line, fields)
+        candidates.push({
+          id: `ocr_${idx++}`,
+          key: `نص مستخرج ${idx}`,
+          value: line,
+          suggestedFieldId: suggestion.fieldId,
+          confidence: suggestion.confidence,
+        })
+      }
+    }
+
+    return candidates.slice(0, 80)
+  }
+
+  const runOcrAndPrepareMapping = async () => {
+    if (!token) {
+      setOcrExtractError('يجب تسجيل الدخول أولاً لتشغيل OCR.')
+      return
+    }
+    if (!documentAttachments.length) {
+      setOcrExtractError('أرفق ملفًا واحدًا على الأقل أولاً.')
+      return
+    }
+
+    setOcrExtracting(true)
+    setOcrExtractError('')
+    setOcrPersistenceMessage('')
+    setOcrAttemptedBeforeSubmit(true)
+    try {
+      const textParts: string[] = []
+      for (const attachmentUrl of documentAttachments) {
+        const result = await runAttachmentUrlOcr(token, attachmentUrl, {})
+        textParts.push(...collectTextFromOcrPayload(result))
+      }
+
+      const mergedText = textParts.join('\n').trim()
+      if (!mergedText) {
+        setOcrCandidates([])
+        setOcrExtractError('لم يتم العثور على نص واضح داخل نتيجة OCR.')
+        return
+      }
+
+      const mappableFields = getMappableFields()
+      const candidates = parseCandidatesFromOcrText(mergedText, mappableFields)
+      if (!candidates.length) {
+        setOcrCandidates([])
+        setOcrExtractError('تم تشغيل OCR، لكن لم أستطع تكوين عناصر قابلة للربط من النص المستخرج.')
+        return
+      }
+
+      setOcrCandidates(candidates)
+      const initialMappings: Record<string, string> = {}
+      candidates.forEach((candidate) => {
+        if (candidate.suggestedFieldId) {
+          initialMappings[candidate.id] = candidate.suggestedFieldId
+        }
+      })
+      setOcrMappings(initialMappings)
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'فشل استخراج البيانات من OCR'
+      setOcrExtractError(msg)
+      setOcrCandidates([])
+    } finally {
+      setOcrExtracting(false)
+    }
+  }
+
+  const isGuid = (value: string): boolean => /^[0-9a-fA-F-]{36}$/.test(value)
+
+  const persistOcrResultsAfterSubmit = async (submissionId: string): Promise<string> => {
+    if (!token || !submissionId || !documentAttachments.length) return ''
+    if (!isGuid(submissionId)) return ''
+
+    try {
+      for (const attachmentUrl of documentAttachments) {
+        await runAttachmentUrlOcr(token, attachmentUrl, { submissionId })
+      }
+      return 'تم حفظ نتائج OCR وربطها بالوثيقة في جدول النتائج.'
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'تعذر حفظ نتائج OCR بعد الإرسال.'
+      return `تم الإرسال لكن ${msg}`
+    }
+  }
+
+  const findMatchingOptionLabel = (rawValue: string, options?: Array<any>): string | null => {
+    if (!options?.length) return null
+    const normalized = rawValue.trim().toLowerCase()
+    const exact = options.find((opt: any) => String(opt?.label || '').trim().toLowerCase() === normalized)
+    if (exact) return exact.label
+    const includes = options.find((opt: any) => normalized.includes(String(opt?.label || '').trim().toLowerCase()))
+    if (includes) return includes.label
+    return null
+  }
+
+  const applyOcrMappingsToForm = () => {
+    const mappableFields = getMappableFields()
+    const byId = new Map(mappableFields.map((f) => [f.id, f]))
+
+    const updates: Record<string, any> = {}
+    ocrCandidates.forEach((candidate) => {
+      const targetFieldId = ocrMappings[candidate.id]
+      if (!targetFieldId) return
+      const field = byId.get(targetFieldId)
+      if (!field) return
+
+      const incoming = candidate.value.trim()
+      if (!incoming) return
+
+      if (field.type === 'number') {
+        const parsed = Number(incoming.replace(/[^\d.-]/g, ''))
+        updates[targetFieldId] = Number.isFinite(parsed) ? parsed : incoming
+        return
+      }
+
+      if (field.type === 'checkbox') {
+        if (!field.options?.length) {
+          const truthy = /^(yes|true|نعم|1)$/i.test(incoming)
+          updates[targetFieldId] = truthy
+        } else {
+          const matched = findMatchingOptionLabel(incoming, field.options)
+          updates[targetFieldId] = matched ? [matched] : []
+        }
+        return
+      }
+
+      if (field.type === 'dropdown' || field.type === 'radio_group') {
+        const matched = findMatchingOptionLabel(incoming, field.options)
+        updates[targetFieldId] = matched || incoming
+        return
+      }
+
+      updates[targetFieldId] = incoming
+    })
+
+    setFormData((prev) => ({ ...prev, ...updates }))
+  }
 
   const handleFileUpload = async (fieldId: string, file: File) => {
     setFileUploading(prev => ({ ...prev, [fieldId]: true }))
@@ -267,6 +589,23 @@ export default function GuestFormViewer({
       setShowSuccess(true)
       setFormData({})
       setSubmitterEmail('')
+
+      // OCR on "new submission" runs before a real submission ID exists.
+      // If OCR was executed, re-save OCR against the real submission ID so it appears in the OCR results table.
+      const resultSubmissionId =
+        typeof result?.id === 'string'
+          ? result.id
+          : typeof result?.submissionId === 'string'
+            ? result.submissionId
+            : ''
+
+      if (ocrAttemptedBeforeSubmit && resultSubmissionId) {
+        const persistenceMessage = await persistOcrResultsAfterSubmit(resultSubmissionId)
+        if (persistenceMessage) {
+          setOcrPersistenceMessage(persistenceMessage)
+        }
+      }
+
       onSubmissionSuccess?.(result)
     }
   }
@@ -926,6 +1265,11 @@ export default function GuestFormViewer({
             <p><strong>اسم القالب:</strong> {submissionResult.formName}</p>
           )}
         </div>
+        {ocrPersistenceMessage && (
+          <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800" dir="rtl">
+            {ocrPersistenceMessage}
+          </div>
+        )}
         <button
           onClick={() => {
             setShowSuccess(false)
@@ -1298,6 +1642,190 @@ export default function GuestFormViewer({
                 )}
               </div>
               {attachmentsError && <p className="text-red-500 text-sm mt-2 font-medium">{attachmentsError}</p>}
+            </div>
+
+            {/* OCR extraction + manual mapping */}
+            <div className="bg-white/90 rounded-xl p-4 sm:p-5 border border-indigo-200 shadow-sm">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h3 className="text-lg font-semibold text-indigo-900" dir="rtl">استخراج وربط حقول OCR</h3>
+                  <p className="text-sm text-indigo-700 mt-1" dir="rtl">
+                    اختر النمط التفاعلي للنقر على الكلمات في المستند مباشرةً، أو الوضع الكلاسيكي (استخراج تلقائي ثم ربط جدولي).
+                  </p>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowInteractivePicker((v) => !v)}
+                    disabled={!documentAttachments.length}
+                    className={`px-4 py-2 text-sm font-semibold rounded-lg disabled:opacity-50 disabled:cursor-not-allowed border-2 ${
+                      showInteractivePicker
+                        ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
+                        : 'bg-white text-indigo-700 border-indigo-300 hover:bg-indigo-50'
+                    }`}
+                    dir="rtl"
+                  >
+                    {showInteractivePicker ? 'إيقاف النمط التفاعلي' : 'تفعيل النمط التفاعلي (نقر على الكلمات)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void runOcrAndPrepareMapping()
+                    }}
+                    disabled={ocrExtracting || !documentAttachments.length}
+                    className="px-4 py-2 text-sm font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                    dir="rtl"
+                  >
+                    {ocrExtracting ? 'جاري الاستخراج...' : 'استخراج تلقائي'}
+                  </button>
+                </div>
+              </div>
+
+              {showInteractivePicker && documentAttachments.length > 0 && (
+                <div className="mt-4">
+                  <InteractiveOcrPicker
+                    attachments={documentAttachments}
+                    fields={interactivePickerFields}
+                    formData={formData}
+                    onFillField={handleOcrFillField}
+                    onClose={() => setShowInteractivePicker(false)}
+                    getAttachmentDisplayName={getAttachmentDisplayName}
+                    authToken={token}
+                    formId={form?.id || formId}
+                    onCloudOcrRequest={
+                      token
+                        ? async (attachmentUrl) => {
+                            const result = await runAttachmentUrlOcr(token, attachmentUrl, {})
+                            return collectTextFromOcrPayload(result).join('\n').trim()
+                          }
+                        : undefined
+                    }
+                  />
+                </div>
+              )}
+
+              {ocrExtractError && (
+                <p className="text-red-600 text-sm mt-3 font-medium" dir="rtl">{ocrExtractError}</p>
+              )}
+
+              {documentAttachments.length > 0 && (
+                <div className="mt-4 border border-indigo-100 rounded-lg p-3 bg-indigo-50/40">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <p className="text-sm font-semibold text-indigo-900" dir="rtl">
+                      معاينة المرفق للمقارنة أثناء الربط
+                    </p>
+                    <select
+                      value={selectedOcrPreviewAttachment}
+                      onChange={(e) => setSelectedOcrPreviewAttachment(e.target.value)}
+                      className="w-full sm:w-[380px] px-2 py-1.5 border border-indigo-200 rounded-md text-sm text-gray-900 bg-white"
+                      dir="rtl"
+                    >
+                      {documentAttachments.map((url) => (
+                        <option key={url} value={url}>
+                          {getAttachmentDisplayName(url)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {selectedOcrPreviewAttachment && (
+                    <div className="mt-3 rounded-lg border border-gray-200 bg-white p-2">
+                      {getAttachmentKind(selectedOcrPreviewAttachment) === 'image' ? (
+                        <img
+                          src={selectedOcrPreviewAttachment}
+                          alt={getAttachmentDisplayName(selectedOcrPreviewAttachment)}
+                          className="w-full max-h-[420px] object-contain rounded"
+                        />
+                      ) : (
+                        <iframe
+                          src={selectedOcrPreviewAttachment}
+                          title="OCR attachment preview"
+                          className="w-full h-[420px] rounded"
+                        />
+                      )}
+                      <div className="mt-2 flex justify-end">
+                        <a
+                          href={selectedOcrPreviewAttachment}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs text-indigo-700 hover:text-indigo-900"
+                        >
+                          <ExternalLink size={14} />
+                          فتح المرفق في نافذة جديدة
+                        </a>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {ocrCandidates.length > 0 && (
+                <div className="mt-4 space-y-3">
+                  <div className="max-h-96 overflow-auto border border-gray-200 rounded-lg">
+                    <table className="w-full text-sm">
+                      <thead className="bg-gray-50 sticky top-0">
+                        <tr>
+                          <th className="p-2 text-right font-semibold text-gray-700" dir="rtl">الحقل المستخرج</th>
+                          <th className="p-2 text-right font-semibold text-gray-700" dir="rtl">القيمة</th>
+                          <th className="p-2 text-right font-semibold text-gray-700" dir="rtl">مطابقة تلقائية</th>
+                          <th className="p-2 text-right font-semibold text-gray-700" dir="rtl">الربط مع حقل النموذج</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {ocrCandidates.map((candidate, idx) => (
+                          <tr key={candidate.id} className="border-t border-gray-100">
+                            <td className="p-2 align-top text-gray-900" dir="rtl">{candidate.key}</td>
+                            <td className="p-2 align-top text-gray-700 break-words" dir="rtl">{candidate.value}</td>
+                            <td className="p-2 align-top text-xs text-gray-600" dir="rtl">
+                              {candidate.suggestedFieldId ? (
+                                <span className="inline-flex items-center px-2 py-1 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                  اقتراح تلقائي ({Math.round(candidate.confidence * 100)}%)
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-2 py-1 rounded-md bg-gray-50 text-gray-600 border border-gray-200">
+                                  بلا اقتراح
+                                </span>
+                              )}
+                            </td>
+                            <td className="p-2 align-top">
+                              <select
+                                value={ocrMappings[candidate.id] || ''}
+                                onChange={(e) => {
+                                  const target = e.target.value
+                                  setOcrMappings((prev) => ({
+                                    ...prev,
+                                    [candidate.id]: target,
+                                  }))
+                                }}
+                                className="w-full px-2 py-1.5 border border-gray-300 rounded-md text-sm text-gray-900"
+                                dir="rtl"
+                              >
+                                <option value="">بدون ربط</option>
+                                {getMappableFields().map((field) => (
+                                  <option key={field.id} value={field.id}>
+                                    {field.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={applyOcrMappingsToForm}
+                      className="px-4 py-2 text-sm font-semibold text-indigo-800 bg-indigo-50 border border-indigo-300 rounded-lg hover:bg-indigo-100"
+                      dir="rtl"
+                    >
+                      تعبئة الحقول من الربط المحدد
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Submitter Email */}

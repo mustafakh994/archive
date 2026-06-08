@@ -92,6 +92,7 @@ if (jwtSettings == null)
 }
 builder.Services.Configure<JwtSettings>(builder.Configuration.GetSection(JwtSettings.SectionName));
 builder.Services.Configure<AttachmentEncryptionSettings>(builder.Configuration.GetSection(AttachmentEncryptionSettings.SectionName));
+builder.Services.Configure<MistralOcrSettings>(builder.Configuration.GetSection(MistralOcrSettings.SectionName));
 builder.Services.AddSingleton<IAttachmentCrypto, AttachmentCryptoService>();
 
 // Configure Entity Framework
@@ -155,6 +156,13 @@ builder.Services.AddScoped<IFormService, FormService>();
 builder.Services.AddScoped<IFormSubmissionService, FormSubmissionService>();
 builder.Services.AddScoped<IAssignmentService, AssignmentService>();
 builder.Services.AddScoped<IFileService, FileService>();
+builder.Services.AddHttpClient<IMistralOcrService, MistralOcrService>((sp, client) =>
+{
+    var settings = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<MistralOcrSettings>>().Value;
+    var baseUrl = string.IsNullOrWhiteSpace(settings.BaseUrl) ? "https://api.mistral.ai" : settings.BaseUrl.Trim();
+    client.BaseAddress = new Uri(baseUrl.TrimEnd('/') + "/");
+    client.Timeout = TimeSpan.FromSeconds(Math.Clamp(settings.TimeoutSeconds, 10, 600));
+});
 builder.Services.AddScoped<IExportTransformationService, ExportTransformationService>();
 builder.Services.AddScoped<IServerExportService, ServerExportService>();
 // builder.Services.AddScoped<IWebhookService, WebhookService>();
@@ -179,6 +187,8 @@ builder.Services.AddCors(options =>
                 "https://forms.hamaprov.net",
                 "https://archive.hamaprov.net",
                 "https://api.archive.hamaprov.net",
+                "https://testingarchive.hamaprov.net",
+                "https://apitestingarchive.hamaprov.net",
                 "http://localhost:3000",
                 "http://localhost:3001"
               )

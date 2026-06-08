@@ -1,9 +1,12 @@
+using System.Text.Json.Serialization;
+
 namespace FormsManagementApi.DTOs;
 
 public class ApiResponse<T>
 {
     public bool Success { get; set; }
     public string Message { get; set; } = string.Empty;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public T? Data { get; set; }
     public List<string> Errors { get; set; } = new();
 

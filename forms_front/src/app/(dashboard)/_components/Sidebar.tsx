@@ -1,7 +1,7 @@
 'use client'
 
 import React from 'react'
-import { FileText, Users, Building, Settings, PlusCircle, ClipboardList, LogOut, Inbox, FileSpreadsheet, LayoutDashboard, Download } from 'lucide-react'
+import { FileText, Users, Building, Settings, PlusCircle, ClipboardList, LogOut, Inbox, FileSpreadsheet, LayoutDashboard, Download, ScanSearch, Table2 } from 'lucide-react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { useAuthStore } from '@/lib/store/useAuthStore'
@@ -28,6 +28,8 @@ export default function Sidebar({ isCollapsed }: { isCollapsed: boolean }) {
         { label: 'جميع الوثائق المؤرشفة', href: '/submissions', icon: Inbox },
         { label: 'البحث المتقدم', href: '/responses', icon: FileSpreadsheet },
         { label: 'التحميلات', href: '/downloads', icon: Download },
+        { label: 'OCR المرفقات', href: '/ocr', icon: ScanSearch },
+        ...(isSuperAdmin ? [{ label: 'نتائج OCR', href: '/ocr-results', icon: Table2 }] as const : []),
     ]
 
     // SuperAdmin: all directorates. DepartmentAdmin: users in their department only (same /users route).
