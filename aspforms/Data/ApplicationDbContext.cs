@@ -30,6 +30,8 @@ public class ApplicationDbContext : DbContext
     public DbSet<FormSubmissionAttachment> FormSubmissionAttachments { get; set; }
     public DbSet<RefreshToken> RefreshTokens { get; set; }
     public DbSet<AttachmentPdfJob> AttachmentPdfJobs { get; set; }
+    public DbSet<TranscriptionTask> TranscriptionTasks { get; set; }
+    public DbSet<ReviewTask> ReviewTasks { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -124,6 +126,12 @@ public class ApplicationDbContext : DbContext
             entity.HasIndex(e => e.Code).IsUnique();
             entity.Property(e => e.CreatedAt).HasDefaultValueSql("now()");
             entity.Property(e => e.UpdatedAt).HasDefaultValueSql("now()");
+            entity.Property(e => e.TemplateType)
+                .HasConversion<string>()
+                .HasMaxLength(50)
+                .HasDefaultValue(FormTemplateType.ImageUploadTemplate);
+            entity.HasIndex(e => e.TemplateType);
+            entity.HasIndex(e => e.LinkedTranscriptionTemplateId);
             
             entity.HasOne(e => e.Department)
                 .WithMany(e => e.Forms)
@@ -133,6 +141,11 @@ public class ApplicationDbContext : DbContext
             entity.HasOne(e => e.Creator)
                 .WithMany(e => e.CreatedForms)
                 .HasForeignKey(e => e.CreatedBy)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasOne(e => e.LinkedTranscriptionTemplate)
+                .WithMany(e => e.LinkedFromImageUploadTemplates)
+                .HasForeignKey(e => e.LinkedTranscriptionTemplateId)
                 .OnDelete(DeleteBehavior.SetNull);
         });
 
@@ -157,6 +170,14 @@ public class ApplicationDbContext : DbContext
         modelBuilder.Entity<FormSubmission>(entity =>
         {
             entity.Property(e => e.SubmittedAt).HasDefaultValueSql("now()");
+            entity.Property(e => e.DocumentStatus)
+                .HasConversion<string>()
+                .HasMaxLength(64)
+                // Avoid EF treating enum 0 (AvailableForTranscription) as "not set".
+                // Archived is both DB default and sentinel for omitted inserts.
+                .HasSentinel(DocumentWorkflowStatus.Archived)
+                .HasDefaultValue(DocumentWorkflowStatus.Archived);
+            entity.HasIndex(e => e.DocumentStatus);
             
             entity.HasOne(e => e.Form)
                 .WithMany(e => e.FormSubmissions)
@@ -340,6 +361,74 @@ public class ApplicationDbContext : DbContext
             entity.Property(e => e.Title).HasMaxLength(300);
             entity.HasIndex(e => new { e.OwnerKey, e.CreatedAt });
             entity.HasIndex(e => new { e.Status, e.CreatedAt });
+        });
+
+        // TranscriptionTask configuration
+        modelBuilder.Entity<TranscriptionTask>(entity =>
+        {
+            entity.Property(e => e.CreatedAt).HasDefaultValueSql("now()");
+            entity.Property(e => e.DraftResponseData).HasColumnType("jsonb");
+            entity.Property(e => e.Status)
+                .HasConversion<string>()
+                .HasMaxLength(32)
+                .HasDefaultValue(TranscriptionTaskStatus.Pending);
+            entity.HasIndex(e => e.DocumentId);
+            entity.HasIndex(e => e.DataEntryUserId);
+            entity.HasIndex(e => e.UploadTemplateId);
+            entity.HasIndex(e => e.TranscriptionTemplateId);
+            entity.HasIndex(e => e.Status);
+
+            entity.HasOne(e => e.Document)
+                .WithMany(d => d.TranscriptionTasks)
+                .HasForeignKey(e => e.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(e => e.DataEntryUser)
+                .WithMany(u => u.TranscriptionTasks)
+                .HasForeignKey(e => e.DataEntryUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(e => e.UploadTemplate)
+                .WithMany()
+                .HasForeignKey(e => e.UploadTemplateId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(e => e.TranscriptionTemplate)
+                .WithMany()
+                .HasForeignKey(e => e.TranscriptionTemplateId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // ReviewTask configuration
+        modelBuilder.Entity<ReviewTask>(entity =>
+        {
+            entity.Property(e => e.CreatedAt).HasDefaultValueSql("now()");
+            entity.Property(e => e.Status)
+                .HasConversion<string>()
+                .HasMaxLength(32)
+                .HasDefaultValue(ReviewTaskStatus.Pending);
+            entity.Property(e => e.Decision)
+                .HasConversion<string>()
+                .HasMaxLength(32);
+            entity.HasIndex(e => e.DocumentId);
+            entity.HasIndex(e => e.TranscriptionTaskId);
+            entity.HasIndex(e => e.ReviewerId);
+            entity.HasIndex(e => e.Status);
+
+            entity.HasOne(e => e.Document)
+                .WithMany(d => d.ReviewTasks)
+                .HasForeignKey(e => e.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(e => e.TranscriptionTask)
+                .WithMany(t => t.ReviewTasks)
+                .HasForeignKey(e => e.TranscriptionTaskId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(e => e.Reviewer)
+                .WithMany(u => u.ReviewTasks)
+                .HasForeignKey(e => e.ReviewerId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         // Seed SuperAdmin user
@@ -608,6 +697,7 @@ public class ApplicationDbContext : DbContext
                 CreatedBy = user1Id,
                 Version = 1,
                 Status = "Active",
+                TemplateType = FormTemplateType.ImageUploadTemplate,
                 CreatedAt = now,
                 UpdatedAt = now
             },
@@ -624,6 +714,7 @@ public class ApplicationDbContext : DbContext
                 CreatedBy = user2Id,
                 Version = 1,
                 Status = "Active",
+                TemplateType = FormTemplateType.ImageUploadTemplate,
                 CreatedAt = now,
                 UpdatedAt = now
             },
@@ -640,6 +731,7 @@ public class ApplicationDbContext : DbContext
                 CreatedBy = user3Id,
                 Version = 1,
                 Status = "Active",
+                TemplateType = FormTemplateType.ImageUploadTemplate,
                 CreatedAt = now,
                 UpdatedAt = now
             }
@@ -685,6 +777,7 @@ public class ApplicationDbContext : DbContext
                 ResponseData = "{\"firstName\":\"Alice\",\"lastName\":\"Wilson\",\"email\":\"alice.wilson@company.com\",\"position\":\"Software Developer\",\"startDate\":\"2024-01-15\"}",
                 FormVersion = 1,
                 SubmitterEmail = "alice.wilson@company.com",
+                DocumentStatus = DocumentWorkflowStatus.Archived,
                 SubmittedAt = now.AddDays(-10)
             },
             new FormSubmission
@@ -694,6 +787,7 @@ public class ApplicationDbContext : DbContext
                 ResponseData = "{\"requestType\":\"Hardware\",\"priority\":\"High\",\"description\":\"Laptop screen is flickering\",\"contactInfo\":\"ext. 1234\"}",
                 FormVersion = 1,
                 SubmitterEmail = "john.smith@company.com",
+                DocumentStatus = DocumentWorkflowStatus.Archived,
                 SubmittedAt = now.AddDays(-5)
             },
             new FormSubmission
@@ -703,6 +797,7 @@ public class ApplicationDbContext : DbContext
                 ResponseData = "{\"month\":\"December 2024\",\"totalAmount\":1250.50,\"category\":\"Travel\",\"receipts\":\"R001, R002, R003\",\"notes\":\"Business trip to client site\"}",
                 FormVersion = 1,
                 SubmitterEmail = "mike.davis@company.com",
+                DocumentStatus = DocumentWorkflowStatus.Archived,
                 SubmittedAt = now.AddDays(-3)
             }
         );

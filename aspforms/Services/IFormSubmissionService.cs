@@ -15,6 +15,40 @@ public interface IFormSubmissionService
     
     /// <summary>Performs an advanced search on form submissions with multiple filters.</summary>
     Task<ApiResponse<PagedResult<FormSubmissionDto>>> AdvancedSearchAsync(AdvancedSearchDto searchDto, Guid? departmentId = null, SubmissionQueryContext? accessContext = null);
+
+    /// <summary>
+    /// Atomically reserves documents for transcription: validates status, creates tasks for the current user,
+    /// and sets workflow to ReservedForTranscription.
+    /// </summary>
+    Task<ApiResponse<ReserveForTranscriptionResultDto>> ReserveDocumentsForTranscriptionAsync(
+        IReadOnlyList<Guid> documentIds,
+        Guid currentUserId,
+        Guid? callerDepartmentId,
+        bool isSuperAdmin,
+        SubmissionQueryContext? accessContext);
+
+    /// <summary>
+    /// Review queue (reviewer-only API): submissions in AvailableForReview scoped to department; skips form-template permission filtering.
+    /// </summary>
+    Task<ApiResponse<PagedResult<FormSubmissionDto>>> ListAvailableDocumentsForReviewAsync(
+        AdvancedSearchDto searchDto,
+        Guid? departmentId,
+        bool isSuperAdmin);
+
+    /// <summary>
+    /// Reserves documents for review inside a DB transaction: validates AvailableForReview, atomically updates to
+    /// ReservedForReview (compare-and-swap for concurrent reviewers), creates review tasks with assigned and expiry timestamps.
+    /// </summary>
+    Task<ApiResponse<ReserveForReviewResultDto>> ReserveDocumentsForReviewAsync(
+        IReadOnlyList<Guid> documentIds,
+        Guid reviewerId,
+        Guid? callerDepartmentId,
+        bool isSuperAdmin);
+
+    /// <summary>Documents the current user has reserved for transcription (reserved / in progress / rejected).</summary>
+    Task<ApiResponse<PagedResult<MyTranscriptionDocumentRowDto>>> GetMyTranscriptionDocumentsAsync(
+        Guid currentUserId,
+        PaginationDto pagination);
     
     /// <summary>Retrieves a paginated list of form submissions for a specific form with search and sorting capabilities.</summary>
     Task<ApiResponse<PagedResult<FormSubmissionDto>>> GetFormSubmissionsAsync(Guid formId, PaginationDto pagination, SubmissionQueryContext? accessContext = null);

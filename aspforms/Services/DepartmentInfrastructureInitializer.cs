@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging;
 namespace FormsManagementApi.Services;
 
 /// <summary>
-/// Ensures each department has standard roles (SuperAdmin, DepartmentAdmin, Archivist) and
+/// Ensures each department has standard roles (SuperAdmin, DepartmentAdmin, Archivist, DataEntry, Reviewer) and
 /// the CreateFormTemplate permission used for archivist exceptions. Run at startup for all
 /// departments and immediately after creating a new department.
 /// </summary>
@@ -76,6 +76,44 @@ public static class DepartmentInfrastructureInitializer
                 DisplayName = "مؤرشف",
                 Description =
                     "أرشفة الوثائق للقوالب المسندة من مدير القسم أو الإدارة فقط. إنشاء قوالب جديدة يتطلب صلاحية فردية CreateFormTemplate.",
+                IsSystemRole = true,
+                IsActive = true,
+                CreatedAt = utcNow,
+                UpdatedAt = utcNow
+            });
+            rolesAdded++;
+        }
+
+        if (!await context.Roles.AnyAsync(r =>
+                r.DepartmentId == departmentId &&
+                r.Name == "DataEntry"))
+        {
+            context.Roles.Add(new Role
+            {
+                Id = Guid.NewGuid(),
+                DepartmentId = departmentId,
+                Name = "DataEntry",
+                DisplayName = "مدخل بيانات",
+                Description = "حجز الوثائق الجاهزة للتفريغ وإدخال بيانات التفريغ.",
+                IsSystemRole = true,
+                IsActive = true,
+                CreatedAt = utcNow,
+                UpdatedAt = utcNow
+            });
+            rolesAdded++;
+        }
+
+        if (!await context.Roles.AnyAsync(r =>
+                r.DepartmentId == departmentId &&
+                r.Name == "Reviewer"))
+        {
+            context.Roles.Add(new Role
+            {
+                Id = Guid.NewGuid(),
+                DepartmentId = departmentId,
+                Name = "Reviewer",
+                DisplayName = "مراجع",
+                Description = "مراجعة الوثائق المفروغة واعتمادها أو رفضها مع الملاحظات.",
                 IsSystemRole = true,
                 IsActive = true,
                 CreatedAt = utcNow,

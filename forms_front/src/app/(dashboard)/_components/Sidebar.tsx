@@ -1,11 +1,18 @@
 'use client'
 
 import React from 'react'
-import { FileText, Users, Building, Settings, PlusCircle, ClipboardList, LogOut, Inbox, FileSpreadsheet, LayoutDashboard, Download } from 'lucide-react'
+import { FileText, Users, Building, Settings, PlusCircle, ClipboardList, LogOut, Inbox, FileSpreadsheet, LayoutDashboard, Download, PenLine, ClipboardPen, ClipboardCheck, FolderCheck, History } from 'lucide-react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { useAuthStore } from '@/lib/store/useAuthStore'
-import { canAccessNewFormBuilder, isDepartmentAdminUser, isSuperAdminUser } from '@/lib/role-utils'
+import {
+  canAccessNewFormBuilder,
+  canAccessReviewAvailableDocumentsPage,
+  canAccessTranscriptionAvailableDocumentsPage,
+  isDepartmentAdminUser,
+  isDataEntryUser,
+  isSuperAdminUser,
+} from '@/lib/role-utils'
 
 export default function Sidebar({ isCollapsed }: { isCollapsed: boolean }) {
     const pathname = usePathname()
@@ -18,17 +25,41 @@ export default function Sidebar({ isCollapsed }: { isCollapsed: boolean }) {
     }
 
     const isSuperAdmin = isSuperAdminUser(user)
+    const isDataEntry = isDataEntryUser(user)
     const showNewFormLink = canAccessNewFormBuilder(user)
+    const showTranscriptionAvailable = canAccessTranscriptionAvailableDocumentsPage(user)
+    const showReviewAvailable = canAccessReviewAvailableDocumentsPage(user)
 
-    // Base navigation items (visible to all authenticated users)
-    const baseNavItems = [
-        { label: 'الرئيسية', href: '/dashboard', icon: LayoutDashboard },
-        { label: 'قوالب الوثائق', href: '/forms', icon: FileText },
-        ...(showNewFormLink ? [{ label: 'إنشاء قالب جديد', href: '/forms/new', icon: PlusCircle }] as const : []),
-        { label: 'جميع الوثائق المؤرشفة', href: '/submissions', icon: Inbox },
-        { label: 'البحث المتقدم', href: '/responses', icon: FileSpreadsheet },
-        { label: 'التحميلات', href: '/downloads', icon: Download },
-    ]
+    // Data entry role should only see submission + transcription pages.
+    const dataEntryNavItems = [
+        { label: 'وثائق التفريغ الخاصة بي', href: '/transcription/my-documents', icon: ClipboardPen },
+        { label: 'وثائق جاهزة للتفريغ', href: '/transcription/available', icon: PenLine },
+    ] as const
+
+    // Base navigation items (visible to all authenticated users except DataEntry custom menu).
+    const baseNavItems = isDataEntry
+        ? dataEntryNavItems
+        : [
+            { label: 'الرئيسية', href: '/dashboard', icon: LayoutDashboard },
+            { label: 'قوالب الوثائق', href: '/forms', icon: FileText },
+            ...(showNewFormLink ? [{ label: 'إنشاء قالب جديد', href: '/forms/new', icon: PlusCircle }] as const : []),
+            { label: 'جميع الوثائق المؤرشفة', href: '/submissions', icon: Inbox },
+            ...(showTranscriptionAvailable
+                ? ([
+                    { label: 'وثائق جاهزة للتفريغ', href: '/transcription/available', icon: PenLine },
+                    { label: 'وثائق التفريغ الخاصة بي', href: '/transcription/my-documents', icon: ClipboardPen },
+                  ] as const)
+                : []),
+            ...(showReviewAvailable
+                ? ([
+                    { label: 'وثائق جاهزة للمراجعة', href: '/review/available', icon: ClipboardCheck },
+                    { label: 'وثائقي للمراجعة', href: '/review/my-documents', icon: FolderCheck },
+                    { label: 'سجل المراجعات', href: '/review/reviewed', icon: History },
+                  ] as const)
+                : []),
+            { label: 'البحث المتقدم', href: '/responses', icon: FileSpreadsheet },
+            { label: 'التحميلات', href: '/downloads', icon: Download },
+        ]
 
     // SuperAdmin: all directorates. DepartmentAdmin: users in their department only (same /users route).
     const adminNavItems = isSuperAdmin
@@ -54,12 +85,14 @@ export default function Sidebar({ isCollapsed }: { isCollapsed: boolean }) {
             </div>
             <div className="flex-1 overflow-y-auto custom-scrollbar">
                 <nav className={`py-6 ${isCollapsed ? 'px-3' : 'px-5'}`}>
-                    <div className="mb-8">
-                        <Link href="/submissions/new" className="w-full flex items-center justify-center gap-3 px-4 py-3.5 bg-gradient-to-r from-indigo-600 to-blue-500 text-white rounded-xl hover:from-indigo-700 hover:to-blue-600 transition-all shadow-[0_4px_14px_0_rgba(79,70,229,0.39)] hover:shadow-[0_6px_20px_rgba(79,70,229,0.23)] hover:-translate-y-0.5 text-base font-bold" dir="rtl">
-                            <PlusCircle size={22} strokeWidth={2.5} />
-                            <span className={isCollapsed ? 'sr-only' : ''}>أرشفة وثيقة جديدة</span>
-                        </Link>
-                    </div>
+                    {!isDataEntry && (
+                        <div className="mb-8">
+                            <Link href="/submissions/new" className="w-full flex items-center justify-center gap-3 px-4 py-3.5 bg-gradient-to-r from-indigo-600 to-blue-500 text-white rounded-xl hover:from-indigo-700 hover:to-blue-600 transition-all shadow-[0_4px_14px_0_rgba(79,70,229,0.39)] hover:shadow-[0_6px_20px_rgba(79,70,229,0.23)] hover:-translate-y-0.5 text-base font-bold" dir="rtl">
+                                <PlusCircle size={22} strokeWidth={2.5} />
+                                <span className={isCollapsed ? 'sr-only' : ''}>أرشفة وثيقة جديدة</span>
+                            </Link>
+                        </div>
+                    )}
                     <ul className="space-y-1.5">
                         {navItems.map((item) => {
                             const isActive = pathname.startsWith(item.href);

@@ -5,10 +5,17 @@ import { existsSync } from 'fs'
 import crypto from 'crypto'
 import { encryptAttachmentBuffer, isAttachmentEncryptionEnabled } from '@/lib/attachment-crypto'
 
+/** Node < 20 has no global `File`; `instanceof File` throws ReferenceError. Multipart file parts are still Blob-like with `name`. */
+function isFormDataUploadPart(entry: FormDataEntryValue): entry is File {
+  if (typeof entry === 'string' || entry === null) return false
+  if (!(entry instanceof Blob)) return false
+  return 'name' in entry && typeof (entry as File).name === 'string'
+}
+
 export async function POST(request: NextRequest) {
   try {
     const formData = await request.formData()
-    const files = formData.getAll('file').filter((entry): entry is File => entry instanceof File)
+    const files = formData.getAll('file').filter(isFormDataUploadPart)
     const submissionId = formData.get('submissionId') as string
     const fieldId = formData.get('fieldId') as string
 

@@ -4,7 +4,7 @@ namespace FormsManagementApi.Services;
 
 public interface IFormService
 {
-    Task<ApiResponse<PagedResult<FormDto>>> GetFormsAsync(PaginationDto pagination, Guid? departmentId = null, Guid? archivistUserId = null);
+    Task<ApiResponse<PagedResult<FormDto>>> GetFormsAsync(PaginationDto pagination, Guid? departmentId = null, Guid? archivistUserId = null, string? templateType = null);
 
     /// <summary>Archivist may access a form if it is assigned via FormPermissions, or they created it and have individual CreateFormTemplate permission.</summary>
     Task<bool> CanArchivistAccessFormAsync(Guid userId, Guid formId);

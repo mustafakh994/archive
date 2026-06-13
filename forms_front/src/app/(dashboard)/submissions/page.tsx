@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
+import { useRouter } from 'next/navigation'
 import {
   Search,
   Filter,
@@ -18,6 +19,7 @@ import {
   AlertTriangle
 } from 'lucide-react'
 import { useAuthStore } from '@/lib/store/useAuthStore'
+import { isDataEntryUser } from '@/lib/role-utils'
 import { apiClient } from '@/lib/api/client'
 import { useSuccessToast, useErrorToast } from '@/components/ui/Toast'
 import SearchableDropdown from '@/components/ui/SearchableDropdown'
@@ -153,6 +155,7 @@ interface Submission {
   formId: string
   responseData: any
   formVersion: number
+  documentStatus?: string
   submitterIp: string
   submitterEmail: string
   submittedAt: string
@@ -270,6 +273,7 @@ function filterSearchableFormFields(fields: any[]): FormField[] {
 }
 
 export default function SubmissionsPage() {
+  const router = useRouter()
   const { token, user } = useAuthStore()
   const successToast = useSuccessToast()
   const errorToast = useErrorToast()
@@ -280,6 +284,12 @@ export default function SubmissionsPage() {
   const currentRoleName = (user?.roleName || user?.role?.name || '').toLowerCase()
   const canDeleteSubmission =
     currentRoleName === 'superadmin' || currentRoleName === 'departmentadmin'
+
+  useEffect(() => {
+    if (user && isDataEntryUser(user)) {
+      router.replace('/transcription/available')
+    }
+  }, [user, router])
 
   const [submissionToDelete, setSubmissionToDelete] = useState<Submission | null>(null)
   const [isDeletingSubmission, setIsDeletingSubmission] = useState(false)
@@ -302,6 +312,7 @@ export default function SubmissionsPage() {
   const [selectedFormId, setSelectedFormId] = useState<string | null>(null)
   const [selectedEmail, setSelectedEmail] = useState<string | null>(null)
   const [selectedDepartmentId, setSelectedDepartmentId] = useState<string | null>(null)
+  const [selectedDocumentStatus, setSelectedDocumentStatus] = useState<string | null>(null)
   
   // Dynamic search filters based on form fields
   const [dynamicFilters, setDynamicFilters] = useState<Record<string, string>>({})
@@ -428,6 +439,7 @@ export default function SubmissionsPage() {
           search: search || undefined,
           formId: selectedFormId || undefined,
           departmentId: selectedDepartmentId || undefined,
+          documentStatus: selectedDocumentStatus || undefined,
           dynamicFilters: Object.keys(dynamicFilters).length > 0 ? dynamicFilters : undefined
         })
       })
@@ -449,7 +461,7 @@ export default function SubmissionsPage() {
 
   useEffect(() => {
     fetchSubmissions()
-  }, [page, pageSize, sortBy, sortDescending, selectedFormId, selectedEmail, selectedDepartmentId, dynamicFilters])
+  }, [page, pageSize, sortBy, sortDescending, selectedFormId, selectedEmail, selectedDepartmentId, selectedDocumentStatus, dynamicFilters])
 
   // Fetch schema when template changes to get searchable fields
   useEffect(() => {
@@ -1305,6 +1317,29 @@ export default function SubmissionsPage() {
                     placeholder="جميع الأقسام"
                     searchPlaceholder="البحث في الأقسام..."
                     loading={loadingDepartments}
+                    className="h-full w-full"
+                    dir="rtl"
+                  />
+                </div>
+
+                <div className="w-full xl:w-[240px]">
+                  <SearchableDropdown
+                    options={[
+                      { id: 'AvailableForTranscription', label: 'Available For Transcription' },
+                      { id: 'ReservedForTranscription', label: 'Reserved For Transcription' },
+                      { id: 'TranscriptionInProgress', label: 'Transcription In Progress' },
+                      { id: 'SubmittedForReview', label: 'Submitted For Review' },
+                      { id: 'AvailableForReview', label: 'Available For Review' },
+                      { id: 'ReservedForReview', label: 'Reserved For Review' },
+                      { id: 'ReviewInProgress', label: 'Review In Progress' },
+                      { id: 'Approved', label: 'Approved' },
+                      { id: 'Rejected', label: 'Rejected' },
+                      { id: 'Archived', label: 'Archived' }
+                    ]}
+                    value={selectedDocumentStatus}
+                    onChange={setSelectedDocumentStatus}
+                    placeholder="جميع حالات الوثائق"
+                    searchPlaceholder="ابحث في الحالات..."
                     className="h-full w-full"
                     dir="rtl"
                   />

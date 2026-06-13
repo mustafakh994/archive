@@ -102,13 +102,16 @@ public class AutoMapperProfile : Profile
             .ForMember(dest => dest.Settings, opt => opt.MapFrom(src => DeserializeJson(src.Settings ?? string.Empty)))
             .ForMember(dest => dest.DepartmentName, opt => opt.MapFrom(src => src.Department.Name))
             .ForMember(dest => dest.CreatorName, opt => opt.MapFrom(src => src.Creator != null ? src.Creator.Name : null))
+            .ForMember(dest => dest.TemplateType, opt => opt.MapFrom(src => src.TemplateType.ToString()))
+            .ForMember(dest => dest.LinkedTranscriptionTemplateName, opt => opt.MapFrom(src => src.LinkedTranscriptionTemplate != null ? src.LinkedTranscriptionTemplate.Name : null))
             .ForMember(dest => dest.SubmissionCount, opt => opt.MapFrom(src => src.FormSubmissions.Count));
 
         CreateMap<CreateFormDto, Form>()
             .ForMember(dest => dest.FormSchema, opt => opt.MapFrom(src => SerializeJson(src.FormSchema ?? string.Empty)))
             .ForMember(dest => dest.Settings, opt => opt.MapFrom(src => SerializeJson(src.Settings ?? string.Empty)))
             .ForMember(dest => dest.CreatedAt, opt => opt.MapFrom(src => DateTime.UtcNow))
-            .ForMember(dest => dest.Status, opt => opt.MapFrom(src => !string.IsNullOrWhiteSpace(src.Status) ? src.Status : "Active"));
+            .ForMember(dest => dest.Status, opt => opt.MapFrom(src => !string.IsNullOrWhiteSpace(src.Status) ? src.Status : "Active"))
+            .ForMember(dest => dest.TemplateType, opt => opt.MapFrom(src => ParseTemplateType(src.TemplateType)));
 
         // Only overwrite JSON columns when the client sends them. Mapping null/omitted FormSchema
         // used to become SerializeJson(null) -> empty string and wiped the database schema on any partial PUT.
@@ -124,13 +127,21 @@ public class AutoMapperProfile : Profile
                 opt.MapFrom(src => SerializeJson(src.Settings));
             })
             .ForMember(dest => dest.UpdatedAt, opt => opt.MapFrom(src => DateTime.UtcNow))
+            .ForMember(dest => dest.TemplateType, opt =>
+            {
+                opt.Condition(src => !string.IsNullOrWhiteSpace(src.TemplateType));
+                opt.MapFrom(src => ParseTemplateType(src.TemplateType));
+            })
             .ForMember(dest => dest.CreatedAt, opt => opt.Ignore())
-            .ForMember(dest => dest.DepartmentId, opt => opt.Ignore());
+            .ForMember(dest => dest.DepartmentId, opt => opt.Ignore())
+            .ForMember(dest => dest.LinkedTranscriptionTemplate, opt => opt.Ignore())
+            .ForMember(dest => dest.LinkedFromImageUploadTemplates, opt => opt.Ignore());
 
         // FormSubmission mappings
         CreateMap<FormSubmission, FormSubmissionDto>()
             .ForMember(dest => dest.ResponseData, opt => opt.MapFrom(src => DeserializeJson(src.ResponseData)))
             .ForMember(dest => dest.FormName, opt => opt.MapFrom(src => src.Form.Name))
+            .ForMember(dest => dest.DocumentStatus, opt => opt.MapFrom(src => src.DocumentStatus.ToString()))
             .ForMember(dest => dest.SubmitterIp, opt => opt.MapFrom(src => src.SubmitterIp != null ? src.SubmitterIp.ToString() : null));
 
         CreateMap<CreateFormSubmissionDto, FormSubmission>()
@@ -298,5 +309,16 @@ public class AutoMapperProfile : Profile
             return ipAddress;
         
         return null;
+    }
+
+    private static FormTemplateType ParseTemplateType(string? templateType)
+    {
+        if (!string.IsNullOrWhiteSpace(templateType) &&
+            Enum.TryParse<FormTemplateType>(templateType, true, out var parsedType))
+        {
+            return parsedType;
+        }
+
+        return FormTemplateType.ImageUploadTemplate;
     }
 }

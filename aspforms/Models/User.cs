@@ -52,4 +52,8 @@ public class User
     public virtual ICollection<FormSubmission> FormSubmissions { get; set; } = new List<FormSubmission>();
     public virtual ICollection<UserPermission> UserPermissions { get; set; } = new List<UserPermission>();
     public virtual ICollection<Form> CreatedForms { get; set; } = new List<Form>();
+
+    public virtual ICollection<TranscriptionTask> TranscriptionTasks { get; set; } = new List<TranscriptionTask>();
+
+    public virtual ICollection<ReviewTask> ReviewTasks { get; set; } = new List<ReviewTask>();
 }

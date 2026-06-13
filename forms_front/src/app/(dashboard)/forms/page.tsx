@@ -20,6 +20,7 @@ export default function FormsListPage() {
     } = useFormStore()
     const { user } = useAuthStore()
     const [actionLoading, setActionLoading] = useState<string | null>(null)
+    const [selectedTemplateType, setSelectedTemplateType] = useState<'all' | 'ImageUploadTemplate' | 'TranscriptionTemplate'>('all')
 
     // Debug log to see what forms contains
     console.log('Forms in component:', forms, 'Type:', typeof forms, 'Is Array:', Array.isArray(forms))
@@ -29,19 +30,19 @@ export default function FormsListPage() {
             const userRole = user.role?.name || user.roleName
 
             if (userRole === 'SuperAdmin') {
-                fetchForms()
+                fetchForms(getFetchParams())
             } else if (isDepartmentAdminUser(user)) {
-                fetchForms()
+                fetchForms(getFetchParams())
             } else if (isArchivistUser(user)) {
                 // Backend lists assigned templates (+ created ones if CreateFormTemplate granted)
-                fetchForms()
+                fetchForms(getFetchParams())
             } else {
-                fetchForms({ createdBy: user.id })
+                fetchForms(getFetchParams())
             }
         } else {
-            fetchForms()
+            fetchForms(getFetchParams())
         }
-    }, [user, fetchForms])
+    }, [user, fetchForms, selectedTemplateType])
 
     // Helper function to get fetch params based on user role
     const getFetchParams = () => {
@@ -50,10 +51,12 @@ export default function FormsListPage() {
         const userRole = user.role?.name || user.roleName
 
         if (userRole === 'SuperAdmin' || isDepartmentAdminUser(user) || isArchivistUser(user)) {
-            return {}
+            return selectedTemplateType === 'all' ? {} : { templateType: selectedTemplateType }
         }
 
-        return { createdBy: user.id }
+        return selectedTemplateType === 'all'
+            ? { createdBy: user.id }
+            : { createdBy: user.id, templateType: selectedTemplateType }
     }
 
     // Action handlers
@@ -190,15 +193,27 @@ export default function FormsListPage() {
                     <h1 className="text-4xl font-black text-slate-900 tracking-tight" dir="rtl">قوالب الوثائق</h1>
                     <p className="mt-2 text-lg text-slate-500 font-medium">إدارة جميع قوالب الأرشفة وإنشاء قوالب جديدة.</p>
                 </div>
-                {user && canAccessNewFormBuilder(user) && (
-                    <Link
-                        href="/forms/new"
-                        className="flex items-center justify-center gap-2 px-6 py-3 rounded-xl font-bold text-white transition-all shadow-[0_4px_14px_0_rgba(79,70,229,0.39)] hover:shadow-[0_6px_20px_rgba(79,70,229,0.23)] hover:-translate-y-0.5 bg-gradient-to-r from-indigo-600 to-blue-500 hover:from-indigo-700 hover:to-blue-600 w-full md:w-auto"
+                <div className="flex items-center gap-3 w-full md:w-auto">
+                    <select
+                        value={selectedTemplateType}
+                        onChange={(e) => setSelectedTemplateType(e.target.value as 'all' | 'ImageUploadTemplate' | 'TranscriptionTemplate')}
+                        className="px-4 py-3 rounded-xl border border-slate-200 bg-white text-slate-700 font-bold w-full md:w-auto"
+                        dir="rtl"
                     >
-                        <PlusCircle size={22} strokeWidth={2.5} />
-                        <span>إنشاء قالب جديد</span>
-                    </Link>
-                )}
+                        <option value="all">كل الأنواع</option>
+                        <option value="ImageUploadTemplate">Image Upload Template</option>
+                        <option value="TranscriptionTemplate">Transcription Template</option>
+                    </select>
+                    {user && canAccessNewFormBuilder(user) && (
+                        <Link
+                            href="/forms/new"
+                            className="flex items-center justify-center gap-2 px-6 py-3 rounded-xl font-bold text-white transition-all shadow-[0_4px_14px_0_rgba(79,70,229,0.39)] hover:shadow-[0_6px_20px_rgba(79,70,229,0.23)] hover:-translate-y-0.5 bg-gradient-to-r from-indigo-600 to-blue-500 hover:from-indigo-700 hover:to-blue-600 w-full md:w-auto"
+                        >
+                            <PlusCircle size={22} strokeWidth={2.5} />
+                            <span>إنشاء قالب جديد</span>
+                        </Link>
+                    )}
+                </div>
             </div>
 
             <div className="bg-white rounded-2xl shadow-sm border border-slate-200/80 overflow-hidden transition-all hover:shadow-md">
@@ -208,6 +223,7 @@ export default function FormsListPage() {
                             <tr>
                                 <th scope="col" className="px-6 py-5">عنوان القالب</th>
                                 <th scope="col" className="px-6 py-5">القسم</th>
+                                <th scope="col" className="px-6 py-5">نوع القالب</th>
                                 <th scope="col" className="px-6 py-5">الكود</th>
                                 <th scope="col" className="px-6 py-5">الإصدار</th>
                                 <th scope="col" className="px-6 py-5">الحالة</th>
@@ -219,7 +235,7 @@ export default function FormsListPage() {
                         <tbody className="divide-y divide-slate-100">
                             {!displayForms || displayForms.length === 0 ? (
                                 <tr>
-                                    <td colSpan={8} className="px-6 py-16 text-center text-slate-500">
+                                    <td colSpan={9} className="px-6 py-16 text-center text-slate-500">
                                         <div className="flex flex-col items-center justify-center gap-3">
                                             <FileText className="w-12 h-12 text-slate-300" strokeWidth={1.5} />
                                             <p className="text-[17px] font-bold text-slate-600">لا توجد قوالب بعد. ابدأ بإنشاء قالب جديد.</p>
@@ -253,6 +269,11 @@ export default function FormsListPage() {
                                                     {form.departmentName || form.organization?.name || 'غير محدد'}
                                                 </span>
                                             </div>
+                                        </td>
+                                        <td className="px-6 py-4.5 text-[13px] font-bold text-slate-700">
+                                            {(form.templateType || 'ImageUploadTemplate') === 'TranscriptionTemplate'
+                                                ? 'Transcription Template'
+                                                : 'Image Upload Template'}
                                         </td>
                                         <td className="px-6 py-4.5">
                                             <span className="inline-flex items-center justify-center rounded-md bg-slate-100 px-2.5 py-1 text-sm font-mono font-bold text-slate-700 border border-slate-200">

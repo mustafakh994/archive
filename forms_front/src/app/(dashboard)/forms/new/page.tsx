@@ -21,7 +21,10 @@ export default function NewFormPage() {
   // SuperAdmin department selection
   const [showDepartmentSelector, setShowDepartmentSelector] = useState(false)
   const [selectedDepartmentId, setSelectedDepartmentId] = useState<string | null>(null)
+  const [selectedTemplateType, setSelectedTemplateType] = useState<'ImageUploadTemplate' | 'TranscriptionTemplate'>('ImageUploadTemplate')
+  const [linkedTranscriptionTemplateId, setLinkedTranscriptionTemplateId] = useState<string | null>(null)
   const [departments, setDepartments] = useState<Array<{ id: string; label: string }>>([])
+  const [transcriptionTemplates, setTranscriptionTemplates] = useState<Array<{ id: string; label: string }>>([])
   const [loadingDepartments, setLoadingDepartments] = useState(false)
 
   useEffect(() => {
@@ -91,6 +94,9 @@ export default function NewFormPage() {
               }
             },
             status: 'Active',
+            templateType: selectedTemplateType,
+            linkedTranscriptionTemplateId:
+              selectedTemplateType === 'ImageUploadTemplate' ? linkedTranscriptionTemplateId : null,
             // Add departmentId for SuperAdmin selection or user's department
             departmentId: selectedDepartmentId || user.departmentId,
             organizationId: selectedDepartmentId || user.departmentId
@@ -120,7 +126,33 @@ export default function NewFormPage() {
 
       createNewForm()
     }
-  }, [user, router, successToast, errorToast, selectedDepartmentId, showDepartmentSelector]) // Added dependencies
+  }, [user, router, successToast, errorToast, selectedDepartmentId, showDepartmentSelector, createForm, selectedTemplateType, linkedTranscriptionTemplateId])
+
+  useEffect(() => {
+    const loadTranscriptionTemplates = async () => {
+      try {
+        const response = await apiClient.getForms({
+          templateType: 'TranscriptionTemplate',
+          departmentId: selectedDepartmentId || undefined,
+          page: 1,
+          pageSize: 200
+        })
+
+        if (response.success && response.data) {
+          setTranscriptionTemplates(
+            (response.data.items || []).map((form) => ({
+              id: form.id,
+              label: form.name || form.title || 'Untitled'
+            }))
+          )
+        }
+      } catch {
+        setTranscriptionTemplates([])
+      }
+    }
+
+    loadTranscriptionTemplates()
+  }, [selectedDepartmentId])
 
   if (accessDenied) {
     return (
@@ -184,6 +216,38 @@ export default function NewFormPage() {
                 />
               </div>
             </div>
+
+            <div>
+              <label className="block text-[15px] font-bold text-slate-700 mb-2.5" dir="rtl">
+                نوع القالب <span className="text-rose-500">*</span>
+              </label>
+              <select
+                value={selectedTemplateType}
+                onChange={(e) => setSelectedTemplateType(e.target.value as 'ImageUploadTemplate' | 'TranscriptionTemplate')}
+                className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-slate-800 font-bold focus:outline-none focus:ring-4 focus:ring-indigo-500/20 focus:border-indigo-500"
+                dir="rtl"
+              >
+                <option value="ImageUploadTemplate">Image Upload Template</option>
+                <option value="TranscriptionTemplate">Transcription Template</option>
+              </select>
+            </div>
+
+            {selectedTemplateType === 'ImageUploadTemplate' && (
+              <div>
+                <label className="block text-[15px] font-bold text-slate-700 mb-2.5" dir="rtl">
+                  قالب التفريغ المرتبط (اختياري)
+                </label>
+                <SearchableDropdown
+                  options={transcriptionTemplates}
+                  value={linkedTranscriptionTemplateId}
+                  onChange={setLinkedTranscriptionTemplateId}
+                  placeholder="اختر قالب التفريغ..."
+                  searchPlaceholder="البحث في قوالب التفريغ..."
+                  className="w-full text-right"
+                  dir="rtl"
+                />
+              </div>
+            )}
 
             <div className="flex gap-4 pt-4 mt-8 border-t border-slate-100">
               <button

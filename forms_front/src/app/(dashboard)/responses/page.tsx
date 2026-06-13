@@ -49,6 +49,7 @@ interface Submission {
   formId: string
   responseData: any
   formVersion: number
+  documentStatus?: string
   submitterIp: string
   submitterEmail: string
   submittedAt: string
@@ -120,6 +121,7 @@ function AdvancedSearchContent() {
   const [endDate, setEndDate] = useState('')
   const [sortBy, setSortBy] = useState<'submittedAt' | 'submitterEmail' | 'formname' | 'formversion'>('submittedAt')
   const [sortDescending, setSortDescending] = useState(true)
+  const [selectedDocumentStatus, setSelectedDocumentStatus] = useState<string | null>(null)
 
   // Form selection
   const [selectedFormId, setSelectedFormId] = useState<string | null>(initialFormId)
@@ -183,6 +185,7 @@ function AdvancedSearchContent() {
         sortDescending,
         formId: selectedFormId || null,
         search: search || null,
+        documentStatus: selectedDocumentStatus || null,
         startDate: startDate ? new Date(startDate).toISOString() : null,
         endDate: endDate ? new Date(endDate).toISOString() : null
       }
@@ -237,7 +240,7 @@ function AdvancedSearchContent() {
     if (token) {
       fetchSubmissions()
     }
-  }, [selectedFormId, page, pageSize, sortBy, sortDescending, startDate, endDate, token])
+  }, [selectedFormId, selectedDocumentStatus, page, pageSize, sortBy, sortDescending, startDate, endDate, token])
 
   // Handle search with debounce
   useEffect(() => {
@@ -772,6 +775,26 @@ function AdvancedSearchContent() {
 
             {/* Date Filters */}
             <div className="flex flex-wrap lg:flex-nowrap gap-3 items-center">
+              <SearchableDropdown
+                options={[
+                  { id: 'AvailableForTranscription', label: 'Available For Transcription' },
+                  { id: 'ReservedForTranscription', label: 'Reserved For Transcription' },
+                  { id: 'TranscriptionInProgress', label: 'Transcription In Progress' },
+                  { id: 'SubmittedForReview', label: 'Submitted For Review' },
+                  { id: 'AvailableForReview', label: 'Available For Review' },
+                  { id: 'ReservedForReview', label: 'Reserved For Review' },
+                  { id: 'ReviewInProgress', label: 'Review In Progress' },
+                  { id: 'Approved', label: 'Approved' },
+                  { id: 'Rejected', label: 'Rejected' },
+                  { id: 'Archived', label: 'Archived' }
+                ]}
+                value={selectedDocumentStatus}
+                onChange={setSelectedDocumentStatus}
+                placeholder="كل الحالات"
+                searchPlaceholder="ابحث في الحالات..."
+                className="min-w-[240px]"
+                dir="rtl"
+              />
               <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-xl">
                 <label className="text-[13px] font-bold text-slate-500 whitespace-nowrap">من</label>
                 <input

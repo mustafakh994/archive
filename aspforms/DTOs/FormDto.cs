@@ -16,6 +16,9 @@ public class FormDto
     public Guid? CreatedBy { get; set; }
     public int Version { get; set; }
     public string? Status { get; set; }
+    public string TemplateType { get; set; } = "ImageUploadTemplate";
+    public Guid? LinkedTranscriptionTemplateId { get; set; }
+    public string? LinkedTranscriptionTemplateName { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? UpdatedAt { get; set; }
     public string? DepartmentName { get; set; }
@@ -47,6 +50,11 @@ public class CreateFormDto
     
     [MaxLength(50)]
     public string? Status { get; set; }
+
+    [MaxLength(50)]
+    public string? TemplateType { get; set; }
+
+    public Guid? LinkedTranscriptionTemplateId { get; set; }
 }
 
 public class CreateFormRequestDto
@@ -135,6 +143,11 @@ public class UpdateFormDto
     
     [MaxLength(50)]
     public string? Status { get; set; }
+
+    [MaxLength(50)]
+    public string? TemplateType { get; set; }
+
+    public Guid? LinkedTranscriptionTemplateId { get; set; }
 }
 
 public class FormSubmissionDto
@@ -147,6 +160,7 @@ public class FormSubmissionDto
     public string? SubmitterEmail { get; set; }
     public Guid? SubmittedByUserId { get; set; }
     public DateTimeOffset SubmittedAt { get; set; }
+    public string DocumentStatus { get; set; } = string.Empty;
     public string? FormName { get; set; }
 }
 

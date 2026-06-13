@@ -37,6 +37,11 @@ public class Form
     
     [MaxLength(50)]
     public string? Status { get; set; } = "Inactive";
+
+    [Required]
+    public FormTemplateType TemplateType { get; set; } = FormTemplateType.ImageUploadTemplate;
+
+    public Guid? LinkedTranscriptionTemplateId { get; set; }
     
     [Required]
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
@@ -49,8 +54,12 @@ public class Form
     
     [ForeignKey("CreatedBy")]
     public virtual User? Creator { get; set; }
+
+    [ForeignKey("LinkedTranscriptionTemplateId")]
+    public virtual Form? LinkedTranscriptionTemplate { get; set; }
     
     public virtual ICollection<FormSubmission> FormSubmissions { get; set; } = new List<FormSubmission>();
     public virtual ICollection<FormSchemaVersion> FormSchemaVersions { get; set; } = new List<FormSchemaVersion>();
     public virtual ICollection<Webhook> Webhooks { get; set; } = new List<Webhook>();
+    public virtual ICollection<Form> LinkedFromImageUploadTemplates { get; set; } = new List<Form>();
 }

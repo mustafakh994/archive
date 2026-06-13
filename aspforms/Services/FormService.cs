@@ -22,7 +22,15 @@ public class FormService : IFormService
         _userService = userService;
     }
 
-    public async Task<ApiResponse<PagedResult<FormDto>>> GetFormsAsync(PaginationDto pagination, Guid? departmentId = null, Guid? archivistUserId = null)
+    /// <summary>
+    /// Image-upload documents linked to transcription enter the transcription queue; others stay archived.
+    /// </summary>
+    private static DocumentWorkflowStatus InitialDocumentStatusForForm(Form form) =>
+        form.TemplateType == FormTemplateType.ImageUploadTemplate && form.LinkedTranscriptionTemplateId.HasValue
+            ? DocumentWorkflowStatus.AvailableForTranscription
+            : DocumentWorkflowStatus.Archived;
+
+    public async Task<ApiResponse<PagedResult<FormDto>>> GetFormsAsync(PaginationDto pagination, Guid? departmentId = null, Guid? archivistUserId = null, string? templateType = null)
     {
         try
         {
@@ -31,6 +39,7 @@ public class FormService : IFormService
             var query = _context.Forms
                 .Include(f => f.Department)
                 .Include(f => f.Creator)
+                .Include(f => f.LinkedTranscriptionTemplate)
                 .Include(f => f.FormSubmissions)
                 .AsQueryable();
             
@@ -64,6 +73,17 @@ public class FormService : IFormService
                 query = query.Where(f => f.Name.Contains(pagination.Search) || 
                                        (f.Description != null && f.Description.Contains(pagination.Search)) ||
                                        (f.Title != null && f.Title.Contains(pagination.Search)));
+            }
+
+            if (!string.IsNullOrWhiteSpace(templateType))
+            {
+                if (!Enum.TryParse<FormTemplateType>(templateType, true, out var parsedTemplateType))
+                {
+                    return ApiResponse<PagedResult<FormDto>>.ErrorResponse(
+                        "Invalid template type. Allowed: ImageUploadTemplate, TranscriptionTemplate.");
+                }
+
+                query = query.Where(f => f.TemplateType == parsedTemplateType);
             }
 
             // Apply sorting
@@ -134,6 +154,7 @@ public class FormService : IFormService
             var form = await _context.Forms
                 .Include(f => f.Department)
                 .Include(f => f.Creator)
+                .Include(f => f.LinkedTranscriptionTemplate)
                 .Include(f => f.FormSubmissions)
                 .FirstOrDefaultAsync(f => f.Id == id);
 
@@ -172,6 +193,22 @@ public class FormService : IFormService
                 form.Status = "Active";
             }
 
+            if (!string.IsNullOrWhiteSpace(createFormDto.TemplateType) &&
+                !Enum.TryParse<FormTemplateType>(createFormDto.TemplateType, true, out _))
+            {
+                return ApiResponse<FormDto>.ErrorResponse(
+                    "Invalid template type. Allowed: ImageUploadTemplate, TranscriptionTemplate.");
+            }
+
+            var linkedTemplateValidation = await ValidateLinkedTranscriptionTemplateAsync(
+                createFormDto.LinkedTranscriptionTemplateId,
+                form.TemplateType,
+                form.DepartmentId);
+            if (!linkedTemplateValidation.Success)
+            {
+                return ApiResponse<FormDto>.ErrorResponse(linkedTemplateValidation.ErrorMessage!);
+            }
+
             // Ensure Code is always filled
             if (string.IsNullOrWhiteSpace(form.Code))
             {
@@ -200,6 +237,7 @@ public class FormService : IFormService
             form = await _context.Forms
                 .Include(f => f.Department)
                 .Include(f => f.Creator)
+                .Include(f => f.LinkedTranscriptionTemplate)
                 .Include(f => f.FormSubmissions)
                 .FirstAsync(f => f.Id == form.Id);
 
@@ -252,6 +290,7 @@ public class FormService : IFormService
                 Description = createFormRequestDto.Description,
                 CreatedBy = createdBy ?? userId,
                 Status = "Active",
+                TemplateType = FormTemplateType.ImageUploadTemplate,
                 CreatedAt = DateTimeOffset.UtcNow
             };
 
@@ -268,6 +307,25 @@ public class FormService : IFormService
                 form.Settings = JsonSerializer.Serialize(createFormRequestDto.Settings);
             }
 
+            if (createFormRequestDto.Settings != null)
+            {
+                try
+                {
+                    var typeSetting = createFormRequestDto.Settings
+                        .FirstOrDefault(s => string.Equals(s.Key, "templateType", StringComparison.OrdinalIgnoreCase))
+                        ?.Value?.ToString();
+                    if (!string.IsNullOrWhiteSpace(typeSetting) &&
+                        Enum.TryParse<FormTemplateType>(typeSetting, true, out var parsedTemplateType))
+                    {
+                        form.TemplateType = parsedTemplateType;
+                    }
+                }
+                catch
+                {
+                    // Keep default template type if settings parsing fails.
+                }
+            }
+
             _context.Forms.Add(form);
             await _context.SaveChangesAsync();
 
@@ -282,6 +340,7 @@ public class FormService : IFormService
             form = await _context.Forms
                 .Include(f => f.Department)
                 .Include(f => f.Creator)
+                .Include(f => f.LinkedTranscriptionTemplate)
                 .Include(f => f.FormSubmissions)
                 .FirstAsync(f => f.Id == form.Id);
 
@@ -303,6 +362,7 @@ public class FormService : IFormService
             var form = await _context.Forms
                 .Include(f => f.Department)
                 .Include(f => f.Creator)
+                .Include(f => f.LinkedTranscriptionTemplate)
                 .Include(f => f.FormSubmissions)
                 .FirstOrDefaultAsync(f => f.Id == id);
 
@@ -344,7 +404,23 @@ public class FormService : IFormService
                 }
             }
 
+            if (!string.IsNullOrWhiteSpace(updateFormDto.TemplateType) &&
+                !Enum.TryParse<FormTemplateType>(updateFormDto.TemplateType, true, out _))
+            {
+                return ApiResponse<FormDto>.ErrorResponse(
+                    "Invalid template type. Allowed: ImageUploadTemplate, TranscriptionTemplate.");
+            }
+
             _mapper.Map(updateFormDto, form);
+
+            var linkedTemplateValidation = await ValidateLinkedTranscriptionTemplateAsync(
+                form.LinkedTranscriptionTemplateId,
+                form.TemplateType,
+                form.DepartmentId);
+            if (!linkedTemplateValidation.Success)
+            {
+                return ApiResponse<FormDto>.ErrorResponse(linkedTemplateValidation.ErrorMessage!);
+            }
 
             // Ensure Code is always filled after mapping
             if (string.IsNullOrWhiteSpace(form.Code))
@@ -531,6 +607,7 @@ public class FormService : IFormService
             var submission = _mapper.Map<FormSubmission>(createSubmissionDto);
             submission.FormId = formId;
             submission.SubmittedByUserId = userId;
+            submission.DocumentStatus = InitialDocumentStatusForForm(form);
 
             _context.FormSubmissions.Add(submission);
             await _context.SaveChangesAsync();
@@ -591,7 +668,8 @@ public class FormService : IFormService
                 SubmitterIp = !string.IsNullOrEmpty(createSubmissionDto.SubmitterIp) && System.Net.IPAddress.TryParse(createSubmissionDto.SubmitterIp, out var ip) ? ip : null,
                 SubmitterEmail = createSubmissionDto.SubmitterEmail,
                 SubmittedByUserId = userId,
-                SubmittedAt = DateTimeOffset.UtcNow
+                SubmittedAt = DateTimeOffset.UtcNow,
+                DocumentStatus = InitialDocumentStatusForForm(form)
             };
 
             _context.FormSubmissions.Add(submission);
@@ -1097,5 +1175,42 @@ public class FormService : IFormService
         }
 
         return code;
+    }
+
+    private async Task<(bool Success, string? ErrorMessage)> ValidateLinkedTranscriptionTemplateAsync(
+        Guid? linkedTemplateId,
+        FormTemplateType currentTemplateType,
+        Guid departmentId)
+    {
+        if (!linkedTemplateId.HasValue)
+        {
+            return (true, null);
+        }
+
+        if (currentTemplateType != FormTemplateType.ImageUploadTemplate)
+        {
+            return (false, "Only ImageUploadTemplate forms can link to a transcription template.");
+        }
+
+        var linkedTemplate = await _context.Forms
+            .AsNoTracking()
+            .FirstOrDefaultAsync(f => f.Id == linkedTemplateId.Value);
+
+        if (linkedTemplate == null)
+        {
+            return (false, "Linked transcription template was not found.");
+        }
+
+        if (linkedTemplate.TemplateType != FormTemplateType.TranscriptionTemplate)
+        {
+            return (false, "Linked template must be of type TranscriptionTemplate.");
+        }
+
+        if (linkedTemplate.DepartmentId != departmentId)
+        {
+            return (false, "Linked transcription template must belong to the same department.");
+        }
+
+        return (true, null);
     }
 }

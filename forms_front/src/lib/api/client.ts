@@ -207,6 +207,9 @@ export interface Form {
   createdBy?: string
   version?: number
   status?: 'Active' | 'Inactive' | 'Draft'
+  templateType?: 'ImageUploadTemplate' | 'TranscriptionTemplate'
+  linkedTranscriptionTemplateId?: string | null
+  linkedTranscriptionTemplateName?: string | null
   organization?: {
     id: string
     name: string
@@ -223,6 +226,17 @@ export interface FormSubmission {
   formId: string
   responseData: any
   formVersion: number
+  documentStatus?:
+    | 'AvailableForTranscription'
+    | 'ReservedForTranscription'
+    | 'TranscriptionInProgress'
+    | 'SubmittedForReview'
+    | 'AvailableForReview'
+    | 'ReservedForReview'
+    | 'ReviewInProgress'
+    | 'Approved'
+    | 'Rejected'
+    | 'Archived'
   submitterEmail?: string | null
   submittedAt: string
   form?: {
@@ -291,6 +305,8 @@ export interface CreateFormData {
   formSchema: any
   settings: any
   status?: string
+  templateType?: 'ImageUploadTemplate' | 'TranscriptionTemplate'
+  linkedTranscriptionTemplateId?: string | null
   departmentId?: string
   organizationId?: string
 }
@@ -1131,6 +1147,7 @@ class ApiClient {
   async getForms(params?: {
     departmentId?: string
     status?: string
+    templateType?: 'ImageUploadTemplate' | 'TranscriptionTemplate'
     createdBy?: string
     page?: number
     pageSize?: number
@@ -1138,6 +1155,7 @@ class ApiClient {
     const searchParams = new URLSearchParams()
     if (params?.departmentId) searchParams.append('departmentId', params.departmentId)
     if (params?.status) searchParams.append('status', params.status)
+    if (params?.templateType) searchParams.append('templateType', params.templateType)
     if (params?.createdBy) searchParams.append('createdBy', params.createdBy)
     if (params?.page != null) searchParams.append('page', String(params.page))
     if (params?.pageSize != null) searchParams.append('pageSize', String(params.pageSize))

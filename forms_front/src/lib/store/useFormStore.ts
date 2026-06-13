@@ -76,6 +76,8 @@ export interface FormObject {
   fields: FormField[]
   theme?: FormTheme
   status?: 'Active' | 'Inactive' | 'Draft'
+  templateType?: 'ImageUploadTemplate' | 'TranscriptionTemplate'
+  linkedTranscriptionTemplateId?: string | null
 }
 
 interface FormStore {
@@ -95,6 +97,8 @@ interface FormStore {
   setFormDescription: (description: string) => void
   setFormTheme: (theme: Partial<FormTheme>) => void
   setFormStatus: (status: 'Active' | 'Inactive' | 'Draft') => void
+  setFormTemplateType: (templateType: 'ImageUploadTemplate' | 'TranscriptionTemplate') => void
+  setLinkedTranscriptionTemplateId: (linkedTranscriptionTemplateId: string | null) => void
 
   // Field management
   addField: (field: Omit<FormField, 'id'>) => void
@@ -109,6 +113,7 @@ interface FormStore {
   fetchForms: (params?: {
     departmentId?: string
     status?: string
+    templateType?: 'ImageUploadTemplate' | 'TranscriptionTemplate'
     createdBy?: string
   }) => Promise<void>
   fetchForm: (id: string) => Promise<void>
@@ -165,7 +170,9 @@ export const useFormStore = create<FormStore>((set, get) => {
       userId: 'user_abc123',
       fields: [],
       theme: { ...DEFAULT_THEME },
-      status: 'Draft'
+      status: 'Draft',
+      templateType: 'ImageUploadTemplate',
+      linkedTranscriptionTemplateId: null
     },
     selectedFieldId: null,
     forms: [],
@@ -203,6 +210,26 @@ export const useFormStore = create<FormStore>((set, get) => {
         form: {
           ...state.form,
           status
+        },
+        isDirty: true
+      })),
+
+    setFormTemplateType: (templateType) =>
+      set((state) => ({
+        form: {
+          ...state.form,
+          templateType,
+          linkedTranscriptionTemplateId:
+            templateType === 'ImageUploadTemplate' ? state.form.linkedTranscriptionTemplateId : null
+        },
+        isDirty: true
+      })),
+
+    setLinkedTranscriptionTemplateId: (linkedTranscriptionTemplateId) =>
+      set((state) => ({
+        form: {
+          ...state.form,
+          linkedTranscriptionTemplateId
         },
         isDirty: true
       })),
@@ -423,7 +450,9 @@ export const useFormStore = create<FormStore>((set, get) => {
             userId: formData.createdBy || '',
             fields: synchronizedFields,
             theme: settings?.theme || { ...DEFAULT_THEME },
-            status: formData.status || 'Draft'
+            status: formData.status || 'Draft',
+            templateType: (formData.templateType as 'ImageUploadTemplate' | 'TranscriptionTemplate') || 'ImageUploadTemplate',
+            linkedTranscriptionTemplateId: formData.linkedTranscriptionTemplateId ?? null
           }
 
           set({
@@ -577,7 +606,9 @@ export const useFormStore = create<FormStore>((set, get) => {
             description: form.description,
             formSchema,
             settings,
-            status: form.status || 'Active'
+            status: form.status || 'Active',
+            templateType: form.templateType || 'ImageUploadTemplate',
+            linkedTranscriptionTemplateId: form.linkedTranscriptionTemplateId ?? null
           }
 
           const formId = await get().createForm(createData)
@@ -597,7 +628,9 @@ export const useFormStore = create<FormStore>((set, get) => {
             description: form.description,
             formSchema,
             settings,
-            status: form.status
+            status: form.status,
+            templateType: form.templateType || 'ImageUploadTemplate',
+            linkedTranscriptionTemplateId: form.linkedTranscriptionTemplateId ?? null
           }
 
           success = await get().updateForm(form.formId, updateData)
@@ -790,7 +823,9 @@ export const useFormStore = create<FormStore>((set, get) => {
           description: originalForm.description || '',
           formSchema: originalForm.formSchema,
           settings: originalForm.settings,
-          status: originalForm.status || 'Active'
+          status: originalForm.status || 'Active',
+          templateType: originalForm.templateType || 'ImageUploadTemplate',
+          linkedTranscriptionTemplateId: originalForm.linkedTranscriptionTemplateId ?? null
         }
 
         const formId = await get().createForm(createData)
@@ -857,7 +892,8 @@ export const useFormStore = create<FormStore>((set, get) => {
             settings: { theme: form.theme },
             createdBy: form.userId,
             version: 1,
-            status: 'Draft'
+            status: 'Draft',
+            templateType: form.templateType || 'ImageUploadTemplate'
           }
 
           // Optimistically add to forms list
@@ -876,7 +912,9 @@ export const useFormStore = create<FormStore>((set, get) => {
             description: form.description,
             formSchema,
             settings,
-            status: form.status || 'Active'
+            status: form.status || 'Active',
+            templateType: form.templateType || 'ImageUploadTemplate',
+            linkedTranscriptionTemplateId: form.linkedTranscriptionTemplateId ?? null
           }
 
           const formId = await get().createForm(createData)
@@ -920,7 +958,9 @@ export const useFormStore = create<FormStore>((set, get) => {
             description: form.description,
             formSchema,
             settings,
-            status: form.status
+            status: form.status,
+            templateType: form.templateType || 'ImageUploadTemplate',
+            linkedTranscriptionTemplateId: form.linkedTranscriptionTemplateId ?? null
           }
 
           success = await get().updateForm(form.formId, updateData)

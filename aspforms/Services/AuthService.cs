@@ -270,6 +270,11 @@ public class AuthService : IAuthService
             return "DepartmentAdmin";
         if (string.Equals(roleName, "Archivist", StringComparison.OrdinalIgnoreCase))
             return "Archivist";
+        if (string.Equals(roleName, "DataEntry", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(roleName, "Data_Entry", StringComparison.OrdinalIgnoreCase))
+            return "DataEntry";
+        if (string.Equals(roleName, "Reviewer", StringComparison.OrdinalIgnoreCase))
+            return "Reviewer";
         return roleName;
     }
 

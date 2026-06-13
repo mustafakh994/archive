@@ -5,6 +5,8 @@ using FormsManagementApi.DTOs;
 using FormsManagementApi.Models;
 using System.Text.Json;
 using System.Net;
+using System.Data;
+using Npgsql;
 
 namespace FormsManagementApi.Services;
 
@@ -28,6 +30,15 @@ public class FormSubmissionService : IFormSubmissionService
         _context = context;
         _mapper = mapper;
     }
+
+    /// <summary>
+    /// Image-upload documents with a linked transcription form appear in "available for transcription";
+    /// all other submissions stay archived for submissions UI until the workflow assigns them explicitly.
+    /// </summary>
+    private static DocumentWorkflowStatus InitialDocumentStatusForForm(Form form) =>
+        form.TemplateType == FormTemplateType.ImageUploadTemplate && form.LinkedTranscriptionTemplateId.HasValue
+            ? DocumentWorkflowStatus.AvailableForTranscription
+            : DocumentWorkflowStatus.Archived;
 
     /// <summary>
     /// Retrieves all form submissions across all forms with optional department and form filtering.
@@ -164,6 +175,12 @@ public class FormSubmissionService : IFormSubmissionService
                 query = query.Where(fs => fs.FormId == searchDto.FormId.Value);
             }
 
+            if (!string.IsNullOrWhiteSpace(searchDto.DocumentStatus) &&
+                Enum.TryParse<DocumentWorkflowStatus>(searchDto.DocumentStatus, true, out var parsedStatus))
+            {
+                query = query.Where(fs => fs.DocumentStatus == parsedStatus);
+            }
+
             // Filter by date range
             if (searchDto.StartDate.HasValue)
             {
@@ -215,6 +232,10 @@ public class FormSubmissionService : IFormSubmissionService
                     case "formname":
                         query = searchDto.SortDescending ? query.OrderByDescending(fs => fs.Form.Name) : query.OrderBy(fs => fs.Form.Name);
                         break;
+                    case "documentstatus":
+                    case "status":
+                        query = searchDto.SortDescending ? query.OrderByDescending(fs => fs.DocumentStatus) : query.OrderBy(fs => fs.DocumentStatus);
+                        break;
                     default:
                         query = query.OrderByDescending(fs => fs.SubmittedAt);
                         break;
@@ -250,6 +271,136 @@ public class FormSubmissionService : IFormSubmissionService
         catch (Exception ex)
         {
             return ApiResponse<PagedResult<FormSubmissionDto>>.ErrorResponse($"An error occurred during advanced search: {ex.Message}");
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<ApiResponse<PagedResult<FormSubmissionDto>>> ListAvailableDocumentsForReviewAsync(
+        AdvancedSearchDto searchDto,
+        Guid? departmentId,
+        bool isSuperAdmin)
+    {
+        try
+        {
+            if (searchDto.Page < 1)
+            {
+                return ApiResponse<PagedResult<FormSubmissionDto>>.ErrorResponse("Page number must be greater than 0.");
+            }
+
+            if (searchDto.PageSize < 1 || searchDto.PageSize > 100)
+            {
+                return ApiResponse<PagedResult<FormSubmissionDto>>.ErrorResponse("Page size must be between 1 and 100.");
+            }
+
+            var query = _context.FormSubmissions
+                .Include(fs => fs.Form)
+                .ThenInclude(f => f.Department)
+                .AsQueryable()
+                .Where(fs => fs.DocumentStatus == DocumentWorkflowStatus.AvailableForReview);
+
+            // Reviewer queue is cross-department by workflow policy.
+            // Optional DepartmentId can still narrow results when explicitly requested.
+            if (searchDto.DepartmentId.HasValue)
+            {
+                query = query.Where(fs => fs.Form.DepartmentId == searchDto.DepartmentId.Value);
+            }
+
+            if (searchDto.FormId.HasValue)
+            {
+                query = query.Where(fs => fs.FormId == searchDto.FormId.Value);
+            }
+
+            if (searchDto.StartDate.HasValue)
+            {
+                query = query.Where(fs => fs.SubmittedAt >= searchDto.StartDate.Value);
+            }
+
+            if (searchDto.EndDate.HasValue)
+            {
+                var endDate = searchDto.EndDate.Value.Date.AddDays(1).AddTicks(-1);
+                query = query.Where(fs => fs.SubmittedAt <= endDate);
+            }
+
+            if (searchDto.DynamicFilters != null && searchDto.DynamicFilters.Any())
+            {
+                foreach (var filter in searchDto.DynamicFilters)
+                {
+                    if (!string.IsNullOrEmpty(filter.Value))
+                    {
+                        var key = filter.Key;
+                        var searchPattern = $"%\"{key}\":%\"{filter.Value}%\"%";
+                        query = query.Where(fs => EF.Functions.ILike(Convert.ToString(fs.ResponseData), searchPattern));
+                    }
+                }
+            }
+
+            if (!string.IsNullOrEmpty(searchDto.Search))
+            {
+                var searchPattern = $"%{searchDto.Search}%";
+                query = query.Where(fs =>
+                    (fs.SubmitterEmail != null && EF.Functions.ILike(fs.SubmitterEmail, searchPattern)) ||
+                    EF.Functions.ILike(fs.Form.Name, searchPattern) ||
+                    (fs.Form.Title != null && EF.Functions.ILike(fs.Form.Title, searchPattern)) ||
+                    EF.Functions.ILike(Convert.ToString(fs.ResponseData), searchPattern));
+            }
+
+            if (!string.IsNullOrEmpty(searchDto.SortBy))
+            {
+                switch (searchDto.SortBy.ToLower())
+                {
+                    case "submittedat":
+                        query = searchDto.SortDescending
+                            ? query.OrderByDescending(fs => fs.SubmittedAt)
+                            : query.OrderBy(fs => fs.SubmittedAt);
+                        break;
+                    case "formname":
+                        query = searchDto.SortDescending
+                            ? query.OrderByDescending(fs => fs.Form.Name)
+                            : query.OrderBy(fs => fs.Form.Name);
+                        break;
+                    case "documentstatus":
+                    case "status":
+                        query = searchDto.SortDescending
+                            ? query.OrderByDescending(fs => fs.DocumentStatus)
+                            : query.OrderBy(fs => fs.DocumentStatus);
+                        break;
+                    default:
+                        query = query.OrderByDescending(fs => fs.SubmittedAt);
+                        break;
+                }
+            }
+            else
+            {
+                query = query.OrderByDescending(fs => fs.SubmittedAt);
+            }
+
+            var totalItems = await query.CountAsync();
+            var items = await query
+                .Skip((searchDto.Page - 1) * searchDto.PageSize)
+                .Take(searchDto.PageSize)
+                .ToListAsync();
+
+            var submissionDtos = _mapper.Map<List<FormSubmissionDto>>(items);
+            foreach (var dto in submissionDtos)
+            {
+                var submission = items.First(s => s.Id == dto.Id);
+                if (submission.Form?.Department != null)
+                {
+                    dto.FormName = $"{submission.Form.Name} ({submission.Form.Department.Name})";
+                }
+            }
+
+            var pagedResult =
+                new PagedResult<FormSubmissionDto>(submissionDtos, totalItems, searchDto.Page, searchDto.PageSize);
+
+            return ApiResponse<PagedResult<FormSubmissionDto>>.SuccessResponse(
+                pagedResult,
+                "Available documents for review retrieved successfully.");
+        }
+        catch (Exception ex)
+        {
+            return ApiResponse<PagedResult<FormSubmissionDto>>.ErrorResponse(
+                $"An error occurred while listing documents available for review: {ex.Message}");
         }
     }
 
@@ -437,7 +588,8 @@ public class FormSubmissionService : IFormSubmissionService
                 SubmitterIp = submitterIp,
                 SubmitterEmail = createSubmissionDto.SubmitterEmail,
                 SubmittedByUserId = userId,
-                SubmittedAt = DateTimeOffset.UtcNow
+                SubmittedAt = DateTimeOffset.UtcNow,
+                DocumentStatus = InitialDocumentStatusForForm(form)
             };
 
             _context.FormSubmissions.Add(submission);
@@ -538,7 +690,8 @@ public class FormSubmissionService : IFormSubmissionService
                 SubmitterIp = submitterIp,
                 SubmitterEmail = createSubmissionDto.SubmitterEmail,
                 SubmittedByUserId = userId,
-                SubmittedAt = DateTimeOffset.UtcNow
+                SubmittedAt = DateTimeOffset.UtcNow,
+                DocumentStatus = InitialDocumentStatusForForm(form)
             };
 
             _context.FormSubmissions.Add(submission);
@@ -799,7 +952,8 @@ public class FormSubmissionService : IFormSubmissionService
                 SubmitterIp = submitterIp,
                 SubmitterEmail = createSubmissionDto.SubmitterEmail,
                 SubmittedByUserId = userId,
-                SubmittedAt = DateTimeOffset.UtcNow
+                SubmittedAt = DateTimeOffset.UtcNow,
+                DocumentStatus = InitialDocumentStatusForForm(form)
             };
 
             _context.FormSubmissions.Add(submission);
@@ -880,7 +1034,8 @@ public class FormSubmissionService : IFormSubmissionService
                 SubmitterIp = submitterIp,
                 SubmitterEmail = createSubmissionDto.SubmitterEmail,
                 SubmittedByUserId = userId,
-                SubmittedAt = DateTimeOffset.UtcNow
+                SubmittedAt = DateTimeOffset.UtcNow,
+                DocumentStatus = InitialDocumentStatusForForm(form)
             };
 
             _context.FormSubmissions.Add(submission);
@@ -1381,5 +1536,465 @@ public class FormSubmissionService : IFormSubmissionService
         }
 
         return (true, string.Empty);
+    }
+
+    /// <inheritdoc />
+    public async Task<ApiResponse<ReserveForTranscriptionResultDto>> ReserveDocumentsForTranscriptionAsync(
+        IReadOnlyList<Guid> documentIds,
+        Guid currentUserId,
+        Guid? callerDepartmentId,
+        bool isSuperAdmin,
+        SubmissionQueryContext? accessContext)
+    {
+        const int maxBatch = 200;
+        const int reservationExpiryHours = 72;
+
+        if (documentIds == null || documentIds.Count == 0)
+        {
+            return ApiResponse<ReserveForTranscriptionResultDto>.ErrorResponse("No documents selected.");
+        }
+
+        var ids = documentIds.Distinct().OrderBy(x => x).ToList();
+        if (ids.Count > maxBatch)
+        {
+            return ApiResponse<ReserveForTranscriptionResultDto>.ErrorResponse(
+                $"At most {maxBatch} documents can be reserved in one request.");
+        }
+
+        var strategy = _context.Database.CreateExecutionStrategy();
+
+        try
+        {
+            return await strategy.ExecuteAsync(async () =>
+            {
+                await using var trx = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+                try
+                {
+                    var subs = await _context.FormSubmissions
+                        .Include(fs => fs.Form)
+                        .Where(fs => ids.Contains(fs.Id))
+                        .OrderBy(fs => fs.Id)
+                        .ToListAsync();
+
+                    if (subs.Count != ids.Count)
+                    {
+                        await trx.RollbackAsync();
+                        return ApiResponse<ReserveForTranscriptionResultDto>.ErrorResponse(
+                            "One or more documents were not found.");
+                    }
+
+                    foreach (var fs in subs)
+                    {
+                        if (!isSuperAdmin && callerDepartmentId.HasValue &&
+                            fs.Form.DepartmentId != callerDepartmentId.Value)
+                        {
+                            await trx.RollbackAsync();
+                            return ApiResponse<ReserveForTranscriptionResultDto>.ErrorResponse(
+                                "One or more documents are not in your department.");
+                        }
+
+                        if (!SubmissionMatchesAccess(fs, accessContext))
+                        {
+                            await trx.RollbackAsync();
+                            return ApiResponse<ReserveForTranscriptionResultDto>.ErrorResponse(
+                                "Access denied to one or more documents.");
+                        }
+
+                        if (fs.DocumentStatus != DocumentWorkflowStatus.AvailableForTranscription)
+                        {
+                            await trx.RollbackAsync();
+                            return ApiResponse<ReserveForTranscriptionResultDto>.ErrorResponse(
+                                "One or more documents are no longer available for transcription.");
+                        }
+
+                        if (fs.Form.TemplateType != FormTemplateType.ImageUploadTemplate ||
+                            !fs.Form.LinkedTranscriptionTemplateId.HasValue)
+                        {
+                            await trx.RollbackAsync();
+                            return ApiResponse<ReserveForTranscriptionResultDto>.ErrorResponse(
+                                "One or more documents are not valid image-upload templates with a linked transcription form.");
+                        }
+                    }
+
+                    var now = DateTimeOffset.UtcNow;
+                    var expiresAt = now.AddHours(reservationExpiryHours);
+                    var taskIds = new List<Guid>(subs.Count);
+
+                    foreach (var fs in subs)
+                    {
+                        fs.DocumentStatus = DocumentWorkflowStatus.ReservedForTranscription;
+                    }
+
+                    await _context.SaveChangesAsync();
+
+                    foreach (var fs in subs)
+                    {
+                        var taskId = Guid.NewGuid();
+                        _context.TranscriptionTasks.Add(new TranscriptionTask
+                        {
+                            Id = taskId,
+                            DocumentId = fs.Id,
+                            UploadTemplateId = fs.FormId,
+                            TranscriptionTemplateId = fs.Form.LinkedTranscriptionTemplateId!.Value,
+                            DataEntryUserId = currentUserId,
+                            Status = TranscriptionTaskStatus.Assigned,
+                            AssignedAt = now,
+                            ExpiresAt = expiresAt,
+                            CreatedAt = now,
+                        });
+                        taskIds.Add(taskId);
+                    }
+
+                    await _context.SaveChangesAsync();
+                    await trx.CommitAsync();
+
+                    return ApiResponse<ReserveForTranscriptionResultDto>.SuccessResponse(
+                        new ReserveForTranscriptionResultDto
+                        {
+                            ReservedCount = subs.Count,
+                            TaskIds = taskIds,
+                        },
+                        "Documents reserved for transcription successfully.");
+                }
+                catch (Exception ex) when (IsSerializationOrDeadlock(ex))
+                {
+                    await trx.RollbackAsync();
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    await trx.RollbackAsync();
+                    return ApiResponse<ReserveForTranscriptionResultDto>.ErrorResponse(
+                        $"Reservation failed: {ex.Message}");
+                }
+            });
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected)
+        {
+            return ApiResponse<ReserveForTranscriptionResultDto>.ErrorResponse(
+                "Reservation could not complete because another user updated the same documents. Please try again.");
+        }
+        catch (Exception ex) when (IsSerializationOrDeadlock(ex))
+        {
+            return ApiResponse<ReserveForTranscriptionResultDto>.ErrorResponse(
+                "Reservation could not complete because another user updated the same documents. Please try again.");
+        }
+        catch (Exception ex)
+        {
+            return ApiResponse<ReserveForTranscriptionResultDto>.ErrorResponse(
+                $"An error occurred while reserving documents: {ex.Message}");
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<ApiResponse<ReserveForReviewResultDto>> ReserveDocumentsForReviewAsync(
+        IReadOnlyList<Guid> documentIds,
+        Guid reviewerId,
+        Guid? callerDepartmentId,
+        bool isSuperAdmin)
+    {
+        const int maxBatch = 200;
+        const int reservationExpiryHours = 72;
+
+        if (documentIds == null || documentIds.Count == 0)
+        {
+            return ApiResponse<ReserveForReviewResultDto>.ErrorResponse("No documents selected.");
+        }
+
+        var ids = documentIds.Distinct().OrderBy(x => x).ToList();
+        if (ids.Count > maxBatch)
+        {
+            return ApiResponse<ReserveForReviewResultDto>.ErrorResponse(
+                $"At most {maxBatch} documents can be reserved in one request.");
+        }
+
+        var strategy = _context.Database.CreateExecutionStrategy();
+
+        try
+        {
+            return await strategy.ExecuteAsync(async () =>
+            {
+                await using var trx = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+                try
+                {
+                    var subs = await _context.FormSubmissions
+                        .AsNoTracking()
+                        .Include(fs => fs.Form)
+                        .Where(fs => ids.Contains(fs.Id))
+                        .OrderBy(fs => fs.Id)
+                        .ToListAsync();
+
+                    if (subs.Count != ids.Count)
+                    {
+                        await trx.RollbackAsync();
+                        return ApiResponse<ReserveForReviewResultDto>.ErrorResponse(
+                            "One or more documents were not found.");
+                    }
+
+                    foreach (var fs in subs)
+                    {
+                        if (fs.DocumentStatus != DocumentWorkflowStatus.AvailableForReview)
+                        {
+                            await trx.RollbackAsync();
+                            return ApiResponse<ReserveForReviewResultDto>.ErrorResponse(
+                                "One or more documents are no longer available for review.");
+                        }
+                    }
+
+                    var validatedIds = subs.Select(s => s.Id).ToList();
+                    var allTranscriptionTasks = await _context.TranscriptionTasks
+                        .Where(t => validatedIds.Contains(t.DocumentId))
+                        .OrderByDescending(t => t.SubmittedAt)
+                        .ThenByDescending(t => t.CreatedAt)
+                        .ToListAsync();
+                    var transcriptionByDocument = new Dictionary<Guid, TranscriptionTask>();
+                    foreach (var t in allTranscriptionTasks)
+                    {
+                        if (!transcriptionByDocument.ContainsKey(t.DocumentId))
+                        {
+                            transcriptionByDocument[t.DocumentId] = t;
+                        }
+                    }
+
+                    foreach (var fs in subs)
+                    {
+                        if (!transcriptionByDocument.TryGetValue(fs.Id, out var transcriptionTask))
+                        {
+                            await trx.RollbackAsync();
+                            return ApiResponse<ReserveForReviewResultDto>.ErrorResponse(
+                                "One or more documents have no transcription task.");
+                        }
+
+                        if (transcriptionTask.Status is not (
+                            TranscriptionTaskStatus.SubmittedForReview or TranscriptionTaskStatus.Submitted))
+                        {
+                            await trx.RollbackAsync();
+                            return ApiResponse<ReserveForReviewResultDto>.ErrorResponse(
+                                "One or more transcriptions are not in a submitted state.");
+                        }
+                    }
+
+                    // Atomic CAS: only rows still AvailableForReview flip to ReservedForReview — prevents double reservation by concurrent reviewers.
+                    var transitioned = await _context.FormSubmissions
+                        .Where(fs =>
+                            validatedIds.Contains(fs.Id) &&
+                            fs.DocumentStatus == DocumentWorkflowStatus.AvailableForReview)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(
+                            fs => fs.DocumentStatus,
+                            DocumentWorkflowStatus.ReservedForReview));
+
+                    if (transitioned != subs.Count)
+                    {
+                        await trx.RollbackAsync();
+                        return ApiResponse<ReserveForReviewResultDto>.ErrorResponse(
+                            "One or more documents were already reserved by another reviewer or are no longer available for review.");
+                    }
+
+                    var now = DateTimeOffset.UtcNow;
+                    var expiresAt = now.AddHours(reservationExpiryHours);
+                    var reviewTaskIds = new List<Guid>(subs.Count);
+
+                    foreach (var fs in subs)
+                    {
+                        var transcriptionTask = transcriptionByDocument[fs.Id];
+                        var reviewTaskId = Guid.NewGuid();
+                        _context.ReviewTasks.Add(new ReviewTask
+                        {
+                            Id = reviewTaskId,
+                            DocumentId = fs.Id,
+                            TranscriptionTaskId = transcriptionTask.Id,
+                            ReviewerId = reviewerId,
+                            Status = ReviewTaskStatus.Assigned,
+                            AssignedAt = now,
+                            ExpiresAt = expiresAt,
+                            CreatedAt = now,
+                            UpdatedAt = now,
+                        });
+                        reviewTaskIds.Add(reviewTaskId);
+                    }
+
+                    await _context.SaveChangesAsync();
+                    await trx.CommitAsync();
+
+                    return ApiResponse<ReserveForReviewResultDto>.SuccessResponse(
+                        new ReserveForReviewResultDto
+                        {
+                            ReservedCount = subs.Count,
+                            ReviewTaskIds = reviewTaskIds,
+                        },
+                        "Documents reserved for review successfully.");
+                }
+                catch (Exception ex) when (IsSerializationOrDeadlock(ex))
+                {
+                    await trx.RollbackAsync();
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    await trx.RollbackAsync();
+                    return ApiResponse<ReserveForReviewResultDto>.ErrorResponse(
+                        $"Reservation failed: {ex.Message}");
+                }
+            });
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected)
+        {
+            return ApiResponse<ReserveForReviewResultDto>.ErrorResponse(
+                "Reservation could not complete because another user updated the same documents. Please try again.");
+        }
+        catch (Exception ex) when (IsSerializationOrDeadlock(ex))
+        {
+            return ApiResponse<ReserveForReviewResultDto>.ErrorResponse(
+                "Reservation could not complete because another user updated the same documents. Please try again.");
+        }
+        catch (Exception ex)
+        {
+            return ApiResponse<ReserveForReviewResultDto>.ErrorResponse(
+                $"An error occurred while reserving documents for review: {ex.Message}");
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<ApiResponse<PagedResult<MyTranscriptionDocumentRowDto>>> GetMyTranscriptionDocumentsAsync(
+        Guid currentUserId,
+        PaginationDto pagination)
+    {
+        try
+        {
+            if (pagination.Page < 1)
+            {
+                return ApiResponse<PagedResult<MyTranscriptionDocumentRowDto>>.ErrorResponse("Page number must be greater than 0.");
+            }
+
+            if (pagination.PageSize < 1 || pagination.PageSize > 100)
+            {
+                return ApiResponse<PagedResult<MyTranscriptionDocumentRowDto>>.ErrorResponse("Page size must be between 1 and 100.");
+            }
+
+            var allowedStatuses = new[]
+            {
+                DocumentWorkflowStatus.ReservedForTranscription,
+                DocumentWorkflowStatus.TranscriptionInProgress,
+                DocumentWorkflowStatus.Rejected,
+            };
+
+            var baseQuery = _context.FormSubmissions
+                .AsNoTracking()
+                .Include(fs => fs.Form)
+                .ThenInclude(f => f!.Department)
+                .Where(fs => allowedStatuses.Contains(fs.DocumentStatus))
+                .Where(fs => _context.TranscriptionTasks.Any(t =>
+                    t.DocumentId == fs.Id && t.DataEntryUserId == currentUserId));
+
+            var totalItems = await baseQuery.CountAsync();
+
+            var orderedQuery = !string.IsNullOrWhiteSpace(pagination.SortBy) &&
+                               pagination.SortBy.Equals("submittedAt", StringComparison.OrdinalIgnoreCase)
+                ? (pagination.SortDescending
+                    ? baseQuery.OrderByDescending(fs => fs.SubmittedAt)
+                    : baseQuery.OrderBy(fs => fs.SubmittedAt))
+                : baseQuery.OrderByDescending(fs => fs.SubmittedAt);
+
+            var pageItems = await orderedQuery
+                .Skip((pagination.Page - 1) * pagination.PageSize)
+                .Take(pagination.PageSize)
+                .ToListAsync();
+
+            if (pageItems.Count == 0)
+            {
+                var empty = new PagedResult<MyTranscriptionDocumentRowDto>(
+                    new List<MyTranscriptionDocumentRowDto>(),
+                    totalItems,
+                    pagination.Page,
+                    pagination.PageSize);
+                return ApiResponse<PagedResult<MyTranscriptionDocumentRowDto>>.SuccessResponse(
+                    empty,
+                    "My transcription documents retrieved successfully.");
+            }
+
+            var docIds = pageItems.Select(fs => fs.Id).ToList();
+            var tasks = await _context.TranscriptionTasks.AsNoTracking()
+                .Where(t => docIds.Contains(t.DocumentId) && t.DataEntryUserId == currentUserId)
+                .OrderByDescending(t => t.CreatedAt)
+                .ToListAsync();
+
+            var latestTaskByDocument = tasks
+                .GroupBy(t => t.DocumentId)
+                .ToDictionary(g => g.Key, g => g.First());
+
+            var taskIds = tasks.Select(t => t.Id).ToList();
+            var rejectedReviewTasks = await _context.ReviewTasks.AsNoTracking()
+                .Where(rt =>
+                    docIds.Contains(rt.DocumentId) &&
+                    taskIds.Contains(rt.TranscriptionTaskId) &&
+                    rt.Decision == ReviewDecision.Rejected &&
+                    (rt.Status == ReviewTaskStatus.Rejected || rt.Status == ReviewTaskStatus.Completed) &&
+                    rt.Notes != null &&
+                    rt.Notes != string.Empty)
+                .OrderByDescending(rt => rt.ReviewedAt ?? rt.UpdatedAt ?? rt.CreatedAt)
+                .Select(rt => new
+                {
+                    rt.TranscriptionTaskId,
+                    rt.Notes,
+                })
+                .ToListAsync();
+
+            var rejectionNotesByTask = rejectedReviewTasks
+                .GroupBy(rt => rt.TranscriptionTaskId)
+                .ToDictionary(g => g.Key, g => g.First().Notes);
+
+            var rows = new List<MyTranscriptionDocumentRowDto>(pageItems.Count);
+            foreach (var fs in pageItems)
+            {
+                if (!latestTaskByDocument.TryGetValue(fs.Id, out var task))
+                {
+                    continue;
+                }
+
+                var formName = fs.Form?.Department != null
+                    ? $"{fs.Form.Name} ({fs.Form.Department.Name})"
+                    : fs.Form?.Name ?? "—";
+
+                rows.Add(new MyTranscriptionDocumentRowDto
+                {
+                    DocumentId = fs.Id,
+                    TranscriptionTaskId = task.Id,
+                    DocumentStatus = fs.DocumentStatus.ToString(),
+                    TranscriptionTaskStatus = task.Status.ToString(),
+                    TaskAssignedAt = task.AssignedAt,
+                    TaskStartedAt = task.StartedAt,
+                    TaskExpiresAt = task.ExpiresAt,
+                    FormName = formName,
+                    SubmittedAt = fs.SubmittedAt,
+                    SubmitterEmail = fs.SubmitterEmail,
+                    RejectionNotes = rejectionNotesByTask.TryGetValue(task.Id, out var notes) ? notes : null,
+                });
+            }
+
+            var paged = new PagedResult<MyTranscriptionDocumentRowDto>(rows, totalItems, pagination.Page, pagination.PageSize);
+            return ApiResponse<PagedResult<MyTranscriptionDocumentRowDto>>.SuccessResponse(
+                paged,
+                "My transcription documents retrieved successfully.");
+        }
+        catch (Exception ex)
+        {
+            return ApiResponse<PagedResult<MyTranscriptionDocumentRowDto>>.ErrorResponse(
+                $"An error occurred while loading transcription documents: {ex.Message}");
+        }
+    }
+
+    private static bool IsSerializationOrDeadlock(Exception ex)
+    {
+        for (var e = ex; e != null; e = e.InnerException)
+        {
+            if (e is PostgresException pg &&
+                (pg.SqlState == PostgresErrorCodes.SerializationFailure ||
+                 pg.SqlState == PostgresErrorCodes.DeadlockDetected))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

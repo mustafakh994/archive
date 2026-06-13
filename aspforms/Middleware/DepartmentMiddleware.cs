@@ -35,9 +35,75 @@ public class DepartmentMiddleware
             {
                 context.Items["UserId"] = userId;
             }
+
+            // Backend guard for DataEntry role:
+            // only allow APIs required by submissions + transcription workflow pages.
+            var role = context.Items.TryGetValue("UserRole", out var roleObj) ? roleObj?.ToString() : null;
+            if (IsDataEntryRole(role))
+            {
+                var path = context.Request.Path.Value ?? string.Empty;
+                if (!IsAllowedForDataEntry(path))
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    await context.Response.WriteAsJsonAsync(new
+                    {
+                        success = false,
+                        message = "Access denied for DataEntry role on this endpoint."
+                    });
+                    return;
+                }
+            }
         }
 
         await _next(context);
+    }
+
+    private static bool IsDataEntryRole(string? role)
+    {
+        if (string.IsNullOrWhiteSpace(role))
+        {
+            return false;
+        }
+
+        return string.Equals(role, "DataEntry", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(role, "Data_Entry", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsAllowedForDataEntry(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        var p = path.ToLowerInvariant();
+
+        // Keep auth/session endpoints functional.
+        if (p.StartsWith("/api/auth/"))
+        {
+            return true;
+        }
+
+        // Transcription workflow pages only.
+        if (p == "/api/formsubmissions"
+            || p == "/api/formsubmissions/advanced-search"
+            || p == "/api/formsubmissions/reserve-for-transcription"
+            || p == "/api/formsubmissions/my-transcription-documents")
+        {
+            return true;
+        }
+
+        if (p.StartsWith("/api/formsubmissions/form/"))
+        {
+            return true;
+        }
+
+        if (p.StartsWith("/api/transcriptiontasks/"))
+        {
+            return true;
+        }
+
+        return false;
     }
 }
 
@@ -104,6 +170,26 @@ public static class HttpContextExtensions
     {
         var role = context.GetUserRole();
         return !string.IsNullOrEmpty(role) && string.Equals(role, "Archivist", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Data entry — transcribes documents from reserved image-upload submissions.</summary>
+    public static bool IsDataEntry(this HttpContext context)
+    {
+        var role = context.GetUserRole();
+        if (string.IsNullOrEmpty(role))
+        {
+            return false;
+        }
+
+        return string.Equals(role, "DataEntry", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(role, "Data_Entry", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Reviewer — reviews submitted transcriptions (review queue).</summary>
+    public static bool IsReviewer(this HttpContext context)
+    {
+        var role = context.GetUserRole();
+        return !string.IsNullOrEmpty(role) && string.Equals(role, "Reviewer", StringComparison.OrdinalIgnoreCase);
     }
 
     // Backward compatibility - maps to IsDepartmentAdmin

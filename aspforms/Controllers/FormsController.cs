@@ -27,7 +27,8 @@ public class FormsController : ControllerBase
     [HttpGet]
     public async Task<ActionResult<ApiResponse<PagedResult<FormDto>>>> GetForms(
         [FromQuery] PaginationDto pagination,
-        [FromQuery] Guid? departmentId = null)
+        [FromQuery] Guid? departmentId = null,
+        [FromQuery] string? templateType = null)
     {
         Guid? filterDepartmentId = null;
 
@@ -47,7 +48,7 @@ public class FormsController : ControllerBase
         }
 
         Guid? archivistUserId = HttpContext.IsArchivist() ? HttpContext.GetUserId() : null;
-        var result = await _formService.GetFormsAsync(pagination, filterDepartmentId, archivistUserId);
+        var result = await _formService.GetFormsAsync(pagination, filterDepartmentId, archivistUserId, templateType);
         
         if (!result.Success)
         {

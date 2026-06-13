@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using FormsManagementApi.DTOs;
+using FormsManagementApi.Models;
 using FormsManagementApi.Services;
 using FormsManagementApi.Middleware;
 
@@ -114,8 +115,147 @@ public class FormSubmissionsController : ControllerBase
         }
 
         var access = await ResolveSubmissionAccessAsync();
+
+        // Data entry sees the pooled queue by role (department-scoped below), not FormPermission rows —
+        // same idea as reviewers and /available-for-review.
+        if (HttpContext.IsDataEntry()
+            && !string.IsNullOrWhiteSpace(searchDto.DocumentStatus)
+            && Enum.TryParse<DocumentWorkflowStatus>(searchDto.DocumentStatus, true, out var statusFilter)
+            && statusFilter == DocumentWorkflowStatus.AvailableForTranscription)
+        {
+            access = null;
+        }
+
         var result = await _formSubmissionService.AdvancedSearchAsync(searchDto, departmentId, access);
         
+        if (!result.Success)
+        {
+            return BadRequest(result);
+        }
+
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Reserves selected documents for transcription: creates transcription tasks for the current user
+    /// and moves workflow to ReservedForTranscription (atomic, concurrency-safe).
+    /// </summary>
+    [HttpPost("reserve-for-transcription")]
+    public async Task<ActionResult<ApiResponse<ReserveForTranscriptionResultDto>>> ReserveForTranscription(
+        [FromBody] ReserveForTranscriptionRequestDto dto)
+    {
+        if (!HttpContext.IsSuperAdmin() && !HttpContext.IsDepartmentAdmin() && !HttpContext.IsDataEntry())
+        {
+            return Forbid();
+        }
+
+        var userId = HttpContext.GetUserId();
+        if (!userId.HasValue)
+        {
+            return BadRequest(ApiResponse<ReserveForTranscriptionResultDto>.ErrorResponse("User id not found in token."));
+        }
+
+        if (dto?.DocumentIds == null || dto.DocumentIds.Count == 0)
+        {
+            return BadRequest(ApiResponse<ReserveForTranscriptionResultDto>.ErrorResponse("No document IDs provided."));
+        }
+
+        Guid? departmentId = null;
+        if (!HttpContext.IsSuperAdmin())
+        {
+            departmentId = HttpContext.GetDepartmentId();
+            if (!departmentId.HasValue)
+            {
+                return Forbid("You must be associated with a department to reserve documents.");
+            }
+        }
+
+        var access = await ResolveSubmissionAccessAsync();
+        if (HttpContext.IsDataEntry())
+        {
+            access = null;
+        }
+
+        var result = await _formSubmissionService.ReserveDocumentsForTranscriptionAsync(
+            dto.DocumentIds,
+            userId.Value,
+            departmentId,
+            HttpContext.IsSuperAdmin(),
+            access);
+
+        if (!result.Success)
+        {
+            return BadRequest(result);
+        }
+
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Lists form submissions in AvailableForReview within the caller's department (reviewer queue; no archivist form-permission filter).
+    /// </summary>
+    [HttpPost("available-for-review")]
+    public async Task<ActionResult<ApiResponse<PagedResult<FormSubmissionDto>>>> ListAvailableForReview(
+        [FromBody] AdvancedSearchDto? searchDto)
+    {
+        if (!HttpContext.IsReviewer())
+        {
+            return Forbid();
+        }
+
+        var dto = searchDto ?? new AdvancedSearchDto();
+        if (dto.Page < 1)
+        {
+            dto.Page = 1;
+        }
+
+        if (dto.PageSize < 1)
+        {
+            dto.PageSize = 20;
+        }
+
+        var result = await _formSubmissionService.ListAvailableDocumentsForReviewAsync(
+            dto,
+            HttpContext.GetDepartmentId(),
+            HttpContext.IsSuperAdmin());
+
+        if (!result.Success)
+        {
+            return BadRequest(result);
+        }
+
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Reserves selected documents for the current reviewer (ReservedForReview + review tasks).
+    /// </summary>
+    [HttpPost("reserve-for-review")]
+    public async Task<ActionResult<ApiResponse<ReserveForReviewResultDto>>> ReserveForReview(
+        [FromBody] ReserveForReviewRequestDto? dto)
+    {
+        if (!HttpContext.IsReviewer())
+        {
+            return Forbid();
+        }
+
+        var userId = HttpContext.GetUserId();
+        if (!userId.HasValue)
+        {
+            return BadRequest(ApiResponse<ReserveForReviewResultDto>.ErrorResponse("User id not found in token."));
+        }
+
+        if (dto?.DocumentIds == null || dto.DocumentIds.Count == 0)
+        {
+            return BadRequest(ApiResponse<ReserveForReviewResultDto>.ErrorResponse("No document IDs provided."));
+        }
+
+        var result = await _formSubmissionService.ReserveDocumentsForReviewAsync(
+            dto.DocumentIds,
+            userId.Value,
+            HttpContext.GetDepartmentId(),
+            HttpContext.IsSuperAdmin());
+
         if (!result.Success)
         {
             return BadRequest(result);
@@ -139,6 +279,33 @@ public class FormSubmissionsController : ControllerBase
         var access = await ResolveSubmissionAccessAsync();
         var result = await _formSubmissionService.GetFormSubmissionsAsync(formId, pagination, access);
         
+        if (!result.Success)
+        {
+            return BadRequest(result);
+        }
+
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Lists form submissions the current user has reserved for transcription (workflow: reserved, in progress, or rejected).
+    /// </summary>
+    [HttpGet("my-transcription-documents")]
+    public async Task<ActionResult<ApiResponse<PagedResult<MyTranscriptionDocumentRowDto>>>> GetMyTranscriptionDocuments(
+        [FromQuery] PaginationDto pagination)
+    {
+        if (!HttpContext.IsSuperAdmin() && !HttpContext.IsDepartmentAdmin() && !HttpContext.IsDataEntry())
+        {
+            return Forbid();
+        }
+
+        var userId = HttpContext.GetUserId();
+        if (!userId.HasValue)
+        {
+            return BadRequest(ApiResponse<PagedResult<MyTranscriptionDocumentRowDto>>.ErrorResponse("User id not found in token."));
+        }
+
+        var result = await _formSubmissionService.GetMyTranscriptionDocumentsAsync(userId.Value, pagination);
         if (!result.Success)
         {
             return BadRequest(result);

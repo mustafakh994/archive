@@ -30,6 +30,9 @@ public class FormSubmission
     
     [Required]
     public DateTimeOffset SubmittedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    [Required]
+    public DocumentWorkflowStatus DocumentStatus { get; set; } = DocumentWorkflowStatus.Archived;
     
     // Navigation properties
     [ForeignKey("FormId")]
@@ -37,4 +40,8 @@ public class FormSubmission
 
     [ForeignKey("SubmittedByUserId")]
     public virtual User? SubmittedByUser { get; set; }
+
+    public virtual ICollection<TranscriptionTask> TranscriptionTasks { get; set; } = new List<TranscriptionTask>();
+
+    public virtual ICollection<ReviewTask> ReviewTasks { get; set; } = new List<ReviewTask>();
 }

@@ -26,7 +26,13 @@ export default function ArchiveNewDocumentSelector() {
         }
     }, [user, fetchForms])
 
-    const activeForms = Array.isArray(forms) ? forms.filter(f => f.status === 'Active' || f.isPublished) : []
+    const activeForms = Array.isArray(forms)
+        ? forms.filter(
+              (f) =>
+                  (f.status === 'Active' || f.isPublished) &&
+                  f.templateType !== 'TranscriptionTemplate'
+          )
+        : []
     
     const filteredForms = activeForms.filter(form => 
         (form.title || '').toLowerCase().includes(searchQuery.toLowerCase()) || 

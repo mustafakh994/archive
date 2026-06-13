@@ -5,6 +5,7 @@ import { DndContext, DragEndEvent, closestCenter } from '@dnd-kit/core'
 import { Save, Eye, Copy, Globe, Palette, Download, Upload, X } from 'lucide-react'
 import { useFormStore } from '@/lib/store/useFormStore'
 import { useSuccessToast, useErrorToast } from '@/components/ui/Toast'
+import { apiClient } from '@/lib/api/client'
 import SidebarToolbox from './SidebarToolbox'
 import BuilderCanvas from './BuilderCanvas'
 import PropertiesPanel from './PropertiesPanel'
@@ -28,11 +29,14 @@ export default function FormBuilderClient({ formId }: FormBuilderClientProps) {
     saveForm,
     fetchForm,
     setFormStatus,
+    setFormTemplateType,
+    setLinkedTranscriptionTemplateId,
     isLoading,
     error
   } = useFormStore()
   const [showCustomizeModal, setShowCustomizeModal] = useState(false)
   const [showPreviewModal, setShowPreviewModal] = useState(false)
+  const [transcriptionTemplates, setTranscriptionTemplates] = useState<Array<{ id: string; name: string }>>([])
 
   const successToast = useSuccessToast()
   const errorToast = useErrorToast()
@@ -126,6 +130,29 @@ export default function FormBuilderClient({ formId }: FormBuilderClientProps) {
     return () => clearTimeout(timeoutId)
   }, [form, saveToLocalStorage])
 
+  useEffect(() => {
+    const loadTranscriptionTemplates = async () => {
+      try {
+        const response = await apiClient.getForms({
+          templateType: 'TranscriptionTemplate',
+          page: 1,
+          pageSize: 200
+        })
+
+        if (response.success && response.data) {
+          const templates = (response.data.items || [])
+            .filter((t) => t.id !== form.formId)
+            .map((t) => ({ id: t.id, name: t.name || t.title || 'Untitled' }))
+          setTranscriptionTemplates(templates)
+        }
+      } catch {
+        setTranscriptionTemplates([])
+      }
+    }
+
+    loadTranscriptionTemplates()
+  }, [form.formId])
+
   const copyToClipboard = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text)
@@ -192,6 +219,16 @@ export default function FormBuilderClient({ formId }: FormBuilderClientProps) {
 
                 {/* Status Dropdown */}
                 <div className="flex items-center gap-3 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200/80">
+                  <label className="text-sm font-bold text-slate-700">نوع القالب:</label>
+                  <select
+                    value={form.templateType || 'ImageUploadTemplate'}
+                    onChange={(e) => setFormTemplateType(e.target.value as 'ImageUploadTemplate' | 'TranscriptionTemplate')}
+                    className="pl-4 pr-8 py-1.5 text-sm font-bold border-none bg-transparent focus:ring-0 text-indigo-700 cursor-pointer"
+                    dir="rtl"
+                  >
+                    <option className="text-slate-700 font-bold" value="ImageUploadTemplate">Image Upload Template</option>
+                    <option className="text-slate-700 font-bold" value="TranscriptionTemplate">Transcription Template</option>
+                  </select>
                   <label className="text-sm font-bold text-slate-700">الحالة النظامية:</label>
                   <select
                     value={form.status || 'Draft'}
@@ -203,6 +240,24 @@ export default function FormBuilderClient({ formId }: FormBuilderClientProps) {
                     <option className="text-slate-700 font-bold" value="Active">نشط وملزم 🟢</option>
                     <option className="text-slate-700 font-bold" value="Inactive">غير نشط (معلق) 🔴</option>
                   </select>
+                  {form.templateType === 'ImageUploadTemplate' && (
+                    <>
+                      <label className="text-sm font-bold text-slate-700">قالب التفريغ:</label>
+                      <select
+                        value={form.linkedTranscriptionTemplateId || ''}
+                        onChange={(e) => setLinkedTranscriptionTemplateId(e.target.value || null)}
+                        className="pl-4 pr-8 py-1.5 text-sm font-bold border-none bg-transparent focus:ring-0 text-indigo-700 cursor-pointer"
+                        dir="rtl"
+                      >
+                        <option className="text-slate-700 font-bold" value="">بدون ربط</option>
+                        {transcriptionTemplates.map((template) => (
+                          <option key={template.id} className="text-slate-700 font-bold" value={template.id}>
+                            {template.name}
+                          </option>
+                        ))}
+                      </select>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
